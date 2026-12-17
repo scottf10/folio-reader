@@ -50,6 +50,14 @@ interface Turn {
 }
 
 const posKey = (p: Pos) => `${p.spine}:${p.page}`;
+/**
+ * First page of the PDF spread holding page `s`. As in a printed book, the cover sits alone on
+ * the right, then pages pair up as 2–3, 4–5, … (spine indexes 1–2, 3–4, …).
+ */
+const spreadStart = (s: number) => (s <= 0 ? 0 : s % 2 ? s : s - 1);
+/** First page of the spread after the one starting at `s`, and before it. */
+const spreadNext = (s: number) => (s === 0 ? 1 : s + 2);
+const spreadPrev = (s: number) => (s <= 1 ? 0 : s - 2);
 const TAP_ZONE = 0.3;
 
 interface ReaderProps {
@@ -171,11 +179,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     [readInKey],
   );
 
-  /** First page of the screen: in a PDF spread, pages pair up as 1–2, 3–4, … */
-  const viewSpine = fixedSpread ? loc.spine - (loc.spine % 2) : loc.spine;
+  /** First page of the screen (in a PDF spread, see spreadStart) */
+  const viewSpine = fixedSpread ? spreadStart(loc.spine) : loc.spine;
   const hasSpine = (i: number) => i >= 0 && i < book.spine.length;
   /** A PDF spread is ready once both of its pages are. */
-  const screenReady = (i: number) => !!chapter(i) && (!fixedSpread || !hasSpine(i + 1) || !!chapter(i + 1));
+  const screenReady = (i: number) => !!chapter(i) && (!fixedSpread || i === 0 || !hasSpine(i + 1) || !!chapter(i + 1));
   const cur = screenReady(viewSpine) ? chapter(viewSpine) : undefined;
   const rawPage = !cur
     ? 0
@@ -203,7 +211,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     ensure(loc.spine - 1);
     if (fixedSpread) {
       // This spread's other page, and both pages of the spreads either side.
-      const v = loc.spine - (loc.spine % 2);
+      const v = spreadStart(loc.spine);
       for (const i of [v, v + 1, v + 2, v + 3, v - 1, v - 2]) ensure(i);
     }
   }, [ensure, loc.spine, fixed, fixedSpread]);
@@ -211,8 +219,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const nextPos: Pos | null = !cur
     ? null
     : fixedSpread
-      ? hasSpine(viewSpine + 2) && screenReady(viewSpine + 2)
-        ? { spine: viewSpine + 2, page: 0 }
+      ? hasSpine(spreadNext(viewSpine)) && screenReady(spreadNext(viewSpine))
+        ? { spine: spreadNext(viewSpine), page: 0 }
         : null
       : page + step < cur.pages
       ? { spine: loc.spine, page: page + step }
@@ -223,8 +231,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const prevPos: Pos | null = !cur
     ? null
     : fixedSpread
-      ? viewSpine >= 2 && screenReady(viewSpine - 2)
-        ? { spine: viewSpine - 2, page: 0 }
+      ? viewSpine > 0 && screenReady(spreadPrev(viewSpine))
+        ? { spine: spreadPrev(viewSpine), page: 0 }
         : null
       : page > 0
       ? { spine: loc.spine, page: page - step }
@@ -283,7 +291,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
   /** Pages on screen for a position: one, or two in a spread. */
   const pagesAt = (pos: Pos): Pos[] =>
-    !spread ? [pos] : fixedSpread ? [pos, { spine: pos.spine + 1, page: 0 }] : [pos, { spine: pos.spine, page: pos.page + 1 }];
+    !spread
+      ? [pos]
+      : fixedSpread
+        ? pos.spine === 0
+          ? [{ spine: -1, page: 0 }, pos] // empty left page beside the cover
+          : [pos, { spine: pos.spine + 1, page: 0 }]
+        : [pos, { spine: pos.spine, page: pos.page + 1 }];
   const bookmarksOnScreen = (pos: Pos) => pagesAt(pos).flatMap(bookmarksOn);
   const bookmarksOn = (pos: Pos) => {
     if (!chapter(pos.spine) || viewLang) return [];
@@ -786,10 +800,12 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     const t = turnRef.current;
     if (!t) return;
     const W = layout.width;
-    // Twice the finger travel, so the fold line (halfway between corner and P) tracks the finger.
+    // One page: twice the finger travel, so the fold line (halfway between corner and P) tracks
+    // the finger across the narrow screen. Two pages: the screen is as wide as the leaf's whole
+    // journey, so the page's corner simply stays under the finger.
     const baseX = t.dir === 'fwd' ? W : -W;
     const startY = g.y - stageRef.current!.getBoundingClientRect().top;
-    g.P = { x: baseX + 2 * dx, y: t.corner.y + (stageXY(e).y - startY) * 0.6 };
+    g.P = { x: baseX + (spread ? 1 : 2) * dx, y: t.corner.y + (stageXY(e).y - startY) * 0.6 };
     if (pendingStart.current) pendingStart.current.p = g.P;
     else applyP(g.P);
   };
@@ -893,7 +909,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
   const percent = Math.round((doneSize / totalSize) * 100);
   const pagesLeft = cur ? Math.max(0, cur.pages - page - step) : 0;
-  const atEnd = !!cur && (fixedSpread ? viewSpine + 2 >= book.spine.length : loc.spine === book.spine.length - 1 && page + step >= cur.pages);
+  const atEnd = !!cur && (fixedSpread ? spreadNext(viewSpine) >= book.spine.length : loc.spine === book.spine.length - 1 && page + step >= cur.pages);
 
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
@@ -990,7 +1006,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
               <PageView
                 key={posKey(pos)}
                 dataKey={posKey(pos)}
-                chapter={chapter(pos.spine) ?? chapter(pos.spine - 1)!}
+                chapter={chapter(pos.spine) ?? chapter(pos.spine - 1) ?? chapter(pos.spine + 1)!}
                 html={blank ? '' : htmlFor(pos.spine)}
                 bookmarked={!blank && bookmarksOn(pos).length > 0}
                 page={pos.page}
@@ -1125,7 +1141,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           {!cur
             ? ''
             : fixed
-              ? fixedSpread && hasSpine(viewSpine + 1)
+              ? fixedSpread && viewSpine > 0 && hasSpine(viewSpine + 1)
                 ? `Pages ${viewSpine + 1}–${viewSpine + 2} of ${book.spine.length}`
                 : `Page ${viewSpine + 1} of ${book.spine.length}`
               : pagesLeft === 0
