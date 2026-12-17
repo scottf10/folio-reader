@@ -1,4 +1,6 @@
 :root {
+  /* No gray flash over whatever is tapped (Android's default for anything that listens for taps) */
+  -webkit-tap-highlight-color: transparent;
   --bg: #f7f4ee;
   --panel: #efeae1;
   --card: #fffdf9;

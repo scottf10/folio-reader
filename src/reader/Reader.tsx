@@ -637,6 +637,17 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     });
   };
 
+  /** A page turn asked for (by a tap) while another was still animating */
+  const queuedTurn = useRef<{ dir: 'fwd' | 'back'; n: number } | null>(null);
+  useEffect(() => {
+    if (turn || !queuedTurn.current) return;
+    const { dir, n } = queuedTurn.current;
+    queuedTurn.current = n > 1 ? { dir, n: n - 1 } : null;
+    turnPage(dir);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turn]);
+  const lastPointer = useRef('');
+
   // ---- Gestures ----
   const gesture = useRef<{
     x: number;
@@ -715,6 +726,19 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
+    lastPointer.current = e.pointerType;
+    if (busy.current && turnRef.current && panel === 'none' && !noteFor && e.isPrimary) {
+      // A tap on an edge while a page is still turning: turn again as soon as it lands.
+      const r = viewportRef.current!.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const zone = e.pointerType === 'mouse' ? Math.min(r.width * TAP_ZONE, 140) : r.width * TAP_ZONE;
+      const dir = x > r.width - zone ? 'fwd' : x < zone ? 'back' : null;
+      if (dir) {
+        const q = queuedTurn.current;
+        queuedTurn.current = { dir, n: q && q.dir === dir ? Math.min(3, q.n + 1) : 1 };
+      }
+      return;
+    }
     if (panel !== 'none' || noteFor || busy.current || e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const g: NonNullable<typeof gesture.current> = {
@@ -760,6 +784,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   /** Double-click selects a word. */
   const onDoubleClick = (e: React.MouseEvent) => {
+    // Android reports two quick taps as a double-click too: word selection by double-click is for the mouse only.
+    if (lastPointer.current !== 'mouse') return;
     if (sel || turnRef.current || panel !== 'none') return;
     const hit = caretAt(e.clientX, e.clientY);
     const root = hit && rootFor(hit.spine);
