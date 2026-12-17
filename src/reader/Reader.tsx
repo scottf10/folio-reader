@@ -523,7 +523,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       const cast = castRef.current;
       if (!g) {
         upper.style.clipPath = '';
-        if (flap) flap.style.visibility = 'hidden';
+        if (flap) flap.style.opacity = '0';
         if (cast) cast.style.opacity = '0';
         return;
       }
@@ -538,7 +538,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         el.style.transform = `rotate(${g.angleDeg}deg)`;
       };
       if (flap && shade) {
-        flap.style.visibility = 'visible';
+        flap.style.opacity = '1';
         flap.style.clipPath = g.flapClip;
         flap.style.transform = g.flapTransform;
         strip(shade, g.reach / 2);
@@ -575,7 +575,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         el.style.boxShadow = '';
       });
       // The leaf stays laid out between turns (see leaf-space below), just out of sight.
-      if (flapRef.current) flapRef.current.style.visibility = 'hidden';
+      if (flapRef.current) flapRef.current.style.opacity = '0';
       if (castRef.current) castRef.current.style.opacity = '0';
     }
   }, [turn, applyP]);

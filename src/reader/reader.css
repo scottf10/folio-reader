@@ -124,7 +124,8 @@
   visibility: hidden;
   overflow: hidden;
 }
-.flap .page-view { visibility: visible; z-index: auto; }
+/* inherit, so hiding the leaf hides the page printed on it */
+.flap .page-view { visibility: inherit; z-index: auto; }
 .flap-paper, .flap-shade { z-index: 1; }
 .flap-paper {
   position: absolute;
