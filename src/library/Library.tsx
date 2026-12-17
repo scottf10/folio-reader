@@ -319,7 +319,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
             <input
               ref={fileRef}
               type="file"
-              accept=".epub,application/epub+zip"
+              accept=".epub,.pdf,application/epub+zip,application/pdf"
               multiple
               hidden
               onChange={(e) => {
@@ -583,7 +583,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
         />
       )}
 
-      {dragging && <div className="drop-hint">Drop EPUB files to add them</div>}
+      {dragging && <div className="drop-hint">Drop EPUB or PDF files to add them</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
@@ -728,7 +728,7 @@ function EmptyState({ view, query, onAdd }: { view: View; query: string; onAdd: 
   const text = query
     ? { h: 'No matches', p: `Nothing in this view matches “${query}”.` }
     : {
-        all: { h: 'Your shelf is empty', p: 'Add DRM-free EPUB files to start your library. You can also drag them here.' },
+        all: { h: 'Your shelf is empty', p: 'Add EPUB or PDF files to start your library. You can also drag them here.' },
         reading: { h: 'Nothing in progress', p: 'Books you open show up here, so you can pick up where you left off.' },
         want: { h: 'No books saved for later', p: 'Use a book’s ⋯ menu and choose Want to Read.' },
         finished: { h: 'No finished books yet', p: 'Books are marked finished when you reach the last page, or from the ⋯ menu.' },

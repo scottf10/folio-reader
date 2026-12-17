@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { openEpub, type Book } from './epub/parse';
+import type { Book } from './epub/parse';
 import Library from './library/Library';
 import type { OpenAt } from './library/Notebook';
-import { db, importEpub, loadBookFile, saveProgress, seedSamples, type BookRecord } from './library/db';
+import { db, importEpub, loadBookFile, openBookFile, saveProgress, seedSamples, setPasswordPrompt, type BookRecord } from './library/db';
+import { PasswordDialog } from './library/PasswordDialog';
 import { installBackButton, listenForOpenedFiles, setBarsForBackground, setImmersive } from './native';
 import Reader from './reader/Reader';
 
@@ -18,6 +19,22 @@ export default function App() {
   const openRef = useRef(open);
   openRef.current = open;
   const [error, setError] = useState<string | null>(null);
+
+  // Locked PDFs: a dialog asks for the password.
+  const [pwAsk, setPwAsk] = useState<{ name: string; incorrect: boolean; resolve: (p: string | null) => void } | null>(null);
+  useEffect(() => {
+    setPasswordPrompt((name, incorrect) => new Promise((resolve) => setPwAsk({ name, incorrect, resolve })));
+  }, []);
+  const passwordDialog = pwAsk && (
+    <PasswordDialog
+      name={pwAsk.name}
+      incorrect={pwAsk.incorrect}
+      onDone={(p) => {
+        pwAsk.resolve(p);
+        setPwAsk(null);
+      }}
+    />
+  );
 
   useEffect(() => {
     seedSamples();
@@ -51,14 +68,15 @@ export default function App() {
     try {
       const [record, blob] = await Promise.all([db.books.get(id), loadBookFile(id)]);
       if (!record || !blob) throw new Error('This book’s file is missing. Try adding it again.');
-      const book = await openEpub(blob);
+      const book = await openBookFile(blob, record.title, id);
       await db.books.update(id, { lastOpenedAt: Date.now() });
       openRef.current?.book.close(); // switching books (e.g. "Open with" while reading)
       setOpen({ record, book, at });
       if (history.state?.folioReader) history.replaceState({ folioReader: id }, '');
       else history.pushState({ folioReader: id }, '');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(/^[a-z]/.test(msg) ? `Couldn’t open this book: ${msg}` : msg);
     }
   }, []);
 
@@ -93,6 +111,7 @@ export default function App() {
   return (
     <>
       <Library onOpen={openBook} />
+      {passwordDialog}
       {error && (
         <div className="toast error-toast" onClick={() => setError(null)}>
           {error}

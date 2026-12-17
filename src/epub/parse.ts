@@ -11,6 +11,9 @@ export interface TocItem {
 }
 
 export interface Book {
+  format: 'epub' | 'pdf';
+  /** Pages with a fixed design (PDF): one spine item per page, no reflowing. */
+  fixedLayout: boolean;
   title: string;
   author: string;
   spine: SpineItem[];
@@ -73,14 +76,25 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
   if (!opfPath) throw new Error('it isn’t a valid EPUB file (no package document).');
   const opf = parse(await read(opfPath));
 
+  // Encrypted parts of the book. Font scrambling ("obfuscation") isn't copy protection, and Folio
+  // uses its own fonts anyway, so only real encryption counts; it only matters if it covers chapters.
+  const encrypted = new Set<string>();
   if (zip.file('META-INF/encryption.xml')) {
-    const enc = await read('META-INF/encryption.xml');
-    // Font obfuscation is fine; anything else means DRM.
-    const algos = enc.match(/Algorithm="[^"]+"/g) ?? [];
-    if (algos.some((a) => !/obfuscation|font/i.test(a) && !a.includes('idpf.org/2008/embedding'))) {
-      throw new Error('This book is DRM-protected and can’t be opened. Folio reads DRM-free EPUBs.');
+    const enc = parse(await read('META-INF/encryption.xml'));
+    for (const ed of byName(enc, 'EncryptedData')) {
+      const algo = byName(ed, 'EncryptionMethod')[0]?.getAttribute('Algorithm') ?? '';
+      const uri = byName(ed, 'CipherReference')[0]?.getAttribute('URI');
+      const fontScrambling = /idpf\.org\/2008\/embedding|ns\.adobe\.com\/pdf\/enc#RC|obfuscation/i.test(algo);
+      if (uri && !fontScrambling) encrypted.add(decodeURIComponent(uri.replace(/^\//, '')));
     }
   }
+  const drmName = zip.file('META-INF/sinf.xml')
+    ? 'Apple Books'
+    : zip.file('META-INF/rights.xml')
+      ? 'Adobe'
+      : zip.file('META-INF/license.lcpl')
+        ? 'Readium LCP'
+        : '';
 
   // 2. Metadata
   const title = text(byName(opf, 'title')[0]) || 'Untitled';
@@ -105,6 +119,13 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
     spine.push({ href: m.href, size });
   }
   if (!spine.length) throw new Error('This EPUB has no readable chapters.');
+  const lockedChapters = spine.filter((s) => encrypted.has(s.href)).length;
+  if (lockedChapters && lockedChapters === spine.length) {
+    throw new Error(
+      `this book is copy-protected${drmName ? ` with ${drmName} DRM` : ''}, so its text is encrypted and Folio can’t read it. ` +
+        'If you bought it, check whether the store offers a DRM-free download.',
+    );
+  }
   const spineIndexOf = (href: string) => spine.findIndex((s) => s.href === href);
 
   // 4. Blob URLs for images (created lazily, cached)
@@ -182,6 +203,8 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
         index,
         (async () => {
           const { href } = spine[index];
+          if (encrypted.has(href))
+            return '<p><em>This part of the book is copy-protected, so Folio can’t show it.</em></p>';
           const raw = await read(href);
           let doc = parse(raw, 'application/xhtml+xml');
           if (doc.getElementsByTagName('parsererror').length) doc = parse(raw, 'text/html');
@@ -217,6 +240,8 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
   };
 
   return {
+    format: 'epub',
+    fixedLayout: false,
     title,
     author,
     spine,

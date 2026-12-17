@@ -77,22 +77,25 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   // Single page: full width in portrait; a book-shaped page in landscape.
   // Two pages side by side when a tablet is held sideways (and both pages stay a readable width).
   const spreadW = Math.min(Math.floor(size.w / 2), Math.round(size.h * 0.75));
-  const spread = settings.spread && size.w > size.h && spreadW >= 330;
+  const fixed = book.fixedLayout;
+  const spread = settings.spread && !fixed && size.w > size.h && spreadW >= 330;
   const pageW = spread ? spreadW : size.w <= 900 ? size.w : Math.min(size.w, Math.round(size.h * 0.78));
   /** Pages per screen */
   const step = spread ? 2 : 1;
   const layout = useMemo<PageLayout | null>(
-    () => (size.w ? computeLayout(pageW, size.h, settings) : null),
-    [pageW, size.h, size.w, settings],
+    () => (size.w ? computeLayout(pageW, size.h, settings, fixed) : null),
+    [pageW, size.h, size.w, settings, fixed],
   );
 
   // ---- Reading in another language ----
   // The book's own language (books without one are treated as English); null if we can't translate it.
   const srcLang: Lang | null = canTranslate ? (book.language ? bookLang(book.language) : 'en') : null;
+  /** Whole-book translation needs reflowable text; PDFs get passage translation only. */
+  const bookSrcLang = fixed ? null : srcLang;
   const readInKey = `folio.readIn.${bookId}`;
   const [viewLang, setViewLangState] = useState<Lang | null>(() => {
     const l = localStorage.getItem(readInKey) as Lang | null;
-    return srcLang && l && l !== srcLang ? l : null;
+    return bookSrcLang && l && l !== bookSrcLang ? l : null;
   });
   const [trProgress, setTrProgress] = useState<{ spine: number; done: number; total: number } | null>(null);
   useEffect(() => () => stopBookTranslation(), []);
@@ -183,10 +186,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
 
   useEffect(() => {
+    // PDF pages are images, so only keep the pages near the reader (the renderer recycles older ones).
+    if (fixed) {
+      const c = cache.current;
+      for (const m of [c.map, c.pending]) for (const i of [...m.keys()]) if (Math.abs(i - loc.spine) > 4) m.delete(i);
+    }
     ensure(loc.spine);
     ensure(loc.spine + 1);
     ensure(loc.spine - 1);
-  }, [ensure, loc.spine]);
+  }, [ensure, loc.spine, fixed]);
 
   const nextPos: Pos | null = !cur
     ? null
@@ -862,13 +870,21 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     }, 400);
     return () => clearTimeout(t);
   }, [loc, cur, atEnd, doneSize, totalSize, viewLang]);
-  // Save straight away when the book is closed.
-  useEffect(
-    () => () => {
+  // Save straight away when the book is closed or the app goes to the background.
+  useEffect(() => {
+    const flush = () => {
       if (latest.current) onProgressRef.current?.(...latest.current);
-    },
-    [],
-  );
+      latest.current = null;
+    };
+    const onHide = () => document.visibilityState === 'hidden' && flush();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
   type Role = 'current' | 'upper' | 'under' | 'hidden';
   const views: { pos: Pos; role: Role; side: 'single' | 'left' | 'right'; blank: boolean }[] = [];
@@ -911,7 +927,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
-      className={`reader theme-${settings.theme}`}
+      className={`reader theme-${settings.theme}${fixed ? ' fixed-layout' : ''}`}
       style={{ ...(layout ? bookStyle(layout, settings) : {}), background: theme.chrome, color: theme.ink }}
     >
       <div
@@ -939,6 +955,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
                 page={pos.page}
                 layout={layout}
                 runningHead={blank ? '' : runningHeadFor(pos, side)}
+                pageLabel={fixed ? `${pos.spine + 1} of ${book.spine.length}` : undefined}
                 role={role}
                 side={side}
                 blank={blank}
@@ -960,6 +977,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
                           page={backPage.page}
                           layout={layout}
                           runningHead={runningHeadFor(backPage, curlSpread ? 'left' : 'single')}
+                          pageLabel={fixed ? `${backPage.spine + 1} of ${book.spine.length}` : undefined}
                           role="current"
                           side="single"
                           blank={false}
@@ -1031,7 +1049,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           <button className="bar-btn" onClick={() => setPanel('toc')} aria-label="Contents and highlights">
             ☰
           </button>
-          {srcLang && (
+          {bookSrcLang && (
             <button
               className={`bar-btn translate ${viewLang ? 'on' : ''}`}
               onClick={() => setPanel('translate')}
@@ -1063,7 +1081,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           <div className="progress-fill" style={{ width: `${percent}%` }} />
         </div>
         <div className="progress-text">
-          {cur ? (pagesLeft === 0 ? 'Last page in chapter' : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`) : ''}
+          {!cur
+            ? ''
+            : fixed
+              ? `Page ${loc.spine + 1} of ${book.spine.length}`
+              : pagesLeft === 0
+                ? 'Last page in chapter'
+                : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`}
           <span>{percent}%</span>
         </div>
       </footer>
@@ -1098,9 +1122,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         <NoteEditor quote={noteFor.quote} initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />
       )}
       {toast && <div className="reader-toast">{toast}</div>}
-      {panel === 'settings' && <SettingsPanel settings={settings} update={updateSettings} />}
-      {panel === 'translate' && srcLang && (
-        <BookTranslatePanel book={book} bookId={bookId} from={srcLang} viewLang={viewLang} onChange={setViewLang} />
+      {panel === 'settings' && <SettingsPanel settings={settings} update={updateSettings} fixedLayout={fixed} />}
+      {panel === 'translate' && bookSrcLang && (
+        <BookTranslatePanel book={book} bookId={bookId} from={bookSrcLang} viewLang={viewLang} onChange={setViewLang} />
       )}
       {translating && srcLang && (
         <TranslateSheet

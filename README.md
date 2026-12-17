@@ -5,7 +5,14 @@ A book reader for Android tablets with an organized library, highlights and book
 - **Try it in the browser:** https://scottf10.github.io/folio-reader/
 - **Install on Android:** download `folio.apk` from the [latest release](https://github.com/scottf10/folio-reader/releases/tag/latest).
 
-Built with React, Vite and Capacitor. GitHub Actions builds the browser preview and the APK on every push to `main`.
+## Supported files
+
+- **EPUB:** reflowable books, with your choice of font, size and theme.
+- **PDF:** shown page by page, with selectable text for highlights and notes. Password-protected PDFs open after you type the password.
+
+Folio can't open books locked with store DRM (Adobe, Apple Books, Kindle, Readium LCP). It tells you when a book is locked. Books whose only encryption is the standard font scrambling open normally.
+
+Built with React, Vite, Capacitor and PDF.js. GitHub Actions builds the browser preview and the APK on every push to `main`.
 
 ## Local development
 

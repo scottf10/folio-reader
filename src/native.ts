@@ -68,7 +68,7 @@ export async function listenForOpenedFiles(handler: (file: Blob, name: string) =
   const handle = async (url?: string) => {
     if (!url || seen.has(url) || !/^(content|file):/i.test(url)) return;
     seen.add(url);
-    const name = decodeURIComponent(url.split('/').pop() ?? 'book.epub');
+    const name = decodeURIComponent(url.split('/').pop() ?? 'book');
     try {
       handler(await readUri(url), name);
     } catch {

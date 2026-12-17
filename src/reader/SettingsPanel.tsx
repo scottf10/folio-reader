@@ -19,13 +19,16 @@ const TURNS: { label: string; value: TurnStyle }[] = [
 export function SettingsPanel({
   settings,
   update,
+  fixedLayout = false,
 }: {
   settings: ReaderSettings;
   update: (patch: Partial<ReaderSettings>) => void;
+  /** PDFs: the text can't be restyled, so only the theme and page turn apply */
+  fixedLayout?: boolean;
 }) {
   return (
     <aside className="sheet settings" role="dialog" aria-label="Appearance">
-      <div className="size-row">
+      {!fixedLayout && <div className="size-row">
         <button onClick={() => update({ fontSize: Math.max(12, settings.fontSize - 1) })} aria-label="Smaller text">
           <span style={{ fontSize: 14 }}>A</span>
         </button>
@@ -33,7 +36,7 @@ export function SettingsPanel({
         <button onClick={() => update({ fontSize: Math.min(40, settings.fontSize + 1) })} aria-label="Larger text">
           <span style={{ fontSize: 24 }}>A</span>
         </button>
-      </div>
+      </div>}
 
       <div className="swatches">
         {(Object.keys(THEMES) as ThemeId[]).map((id) => (
@@ -49,6 +52,8 @@ export function SettingsPanel({
         ))}
       </div>
 
+      {!fixedLayout && (
+      <>
       <div className="font-list">
         {(Object.keys(FONTS) as FontId[]).map((id) => (
           <button
@@ -74,8 +79,10 @@ export function SettingsPanel({
         value={settings.justify}
         onChange={(v) => update({ justify: v })}
       />
+      </>
+      )}
       <Segmented label="Page turn" options={TURNS} value={settings.turn} onChange={(v) => update({ turn: v })} />
-      <Segmented
+      {!fixedLayout && <Segmented
         label="Landscape"
         options={[
           { label: 'Two Pages', value: true },
@@ -83,7 +90,7 @@ export function SettingsPanel({
         ]}
         value={settings.spread}
         onChange={(v) => update({ spread: v })}
-      />
+      />}
     </aside>
   );
 }

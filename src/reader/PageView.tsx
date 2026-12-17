@@ -15,10 +15,12 @@ interface Props {
   /** Empty right-hand page at the end of a chapter */
   blank: boolean;
   dataKey: string;
+  /** Replaces "page of pages" (PDFs count pages across the whole document) */
+  pageLabel?: string;
 }
 
 /** One page: the chapter's columns, shifted so only column `page` shows. */
-function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, role, side, blank, dataKey }: Props) {
+function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, role, side, blank, dataKey, pageLabel }: Props) {
   return (
     <div
       className={`page-view role-${role} side-${side} ${blank ? 'blank' : ''}`}
@@ -39,7 +41,7 @@ function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, ro
       </div>
       {!blank && (
         <div className="page-number">
-          {page + 1} of {chapter.pages}
+          {pageLabel ?? `${page + 1} of ${chapter.pages}`}
         </div>
       )}
     </div>

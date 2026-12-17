@@ -1,5 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
-import { openEpub } from '../epub/parse';
+import { openBook, detectFormat } from '../epub/open';
+import { PdfPasswordError } from '../epub/pdf';
+import type { Book } from '../epub/parse';
 
 export type ReadStatus = 'none' | 'want' | 'reading' | 'finished';
 
@@ -48,7 +50,7 @@ export interface BookRecord {
   title: string;
   author: string;
   coverBlob?: Blob;
-  /** Size of the EPUB file in bytes */
+  /** Size of the book file in bytes */
   fileSize: number;
   addedAt: number;
   lastOpenedAt: number;
@@ -60,6 +62,8 @@ export interface BookRecord {
   /** Ids of custom collections this book belongs to */
   collections: string[];
   sample?: boolean;
+  /** Missing on books added before PDF support: those are EPUBs */
+  format?: 'epub' | 'pdf';
 }
 
 export interface FileRecord {
@@ -109,7 +113,31 @@ export type ImportResult =
   | { ok: true; id: string; title: string; duplicate: boolean }
   | { ok: false; name: string; error: string };
 
-/** Add an EPUB to the library. Re-importing the same file returns the existing book. */
+// ---------- Passwords for locked PDFs ----------
+// The app registers a prompt; passwords are remembered only until the app is closed.
+type PasswordPrompt = (name: string, incorrect: boolean) => Promise<string | null>;
+let askPassword: PasswordPrompt = async () => null;
+export const setPasswordPrompt = (fn: PasswordPrompt) => (askPassword = fn);
+const passwords = new Map<string, string>();
+
+/** Open a book file, asking for a PDF's password if it has one. */
+export async function openBookFile(data: ArrayBuffer | Blob, name: string, id?: string): Promise<Book> {
+  let password = id ? passwords.get(id) : undefined;
+  for (;;) {
+    try {
+      const book = await openBook(data, { name, password });
+      if (id && password) passwords.set(id, password);
+      return book;
+    } catch (e) {
+      if (!(e instanceof PdfPasswordError)) throw e;
+      const p = await askPassword(name, e.incorrect || !!password);
+      if (p == null) throw new Error('it needs a password to open.');
+      password = p;
+    }
+  }
+}
+
+/** Add an EPUB or PDF to the library. Re-importing the same file returns the existing book. */
 export async function importEpub(file: Blob, name: string, extra: Partial<BookRecord> = {}): Promise<ImportResult> {
   try {
     const buf = await file.arrayBuffer();
@@ -117,14 +145,15 @@ export async function importEpub(file: Blob, name: string, extra: Partial<BookRe
     const existing = await db.books.get(id);
     if (existing) return { ok: true, id, title: existing.title, duplicate: true };
 
-    const book = await openEpub(buf);
+    const format = (await detectFormat(buf)) ?? 'epub';
+    const book = await openBookFile(buf, name, id);
     let coverBlob: Blob | undefined;
     if (book.coverUrl) coverBlob = await (await fetch(book.coverUrl)).blob();
     book.close();
 
     const now = Date.now();
     await db.transaction('rw', db.books, db.files, async () => {
-      await db.files.put({ id, blob: new Blob([buf], { type: 'application/epub+zip' }) });
+      await db.files.put({ id, blob: new Blob([buf], { type: format === 'pdf' ? 'application/pdf' : 'application/epub+zip' }) });
       await db.books.put({
         id,
         title: book.title,
@@ -136,6 +165,7 @@ export async function importEpub(file: Blob, name: string, extra: Partial<BookRe
         progress: 0,
         status: 'none',
         collections: [],
+        format,
         ...extra,
       });
     });
@@ -143,7 +173,7 @@ export async function importEpub(file: Blob, name: string, extra: Partial<BookRe
     navigator.storage?.persist?.().catch(() => undefined);
     return { ok: true, id, title: book.title, duplicate: false };
   } catch (e) {
-    return { ok: false, name, error: e instanceof Error ? e.message : 'Not a readable EPUB file.' };
+    return { ok: false, name, error: e instanceof Error ? e.message : 'it isn’t a readable EPUB or PDF file.' };
   }
 }
 

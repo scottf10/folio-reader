@@ -20,10 +20,13 @@ export interface PageLayout {
 const HEADER = 50;
 const FOOTER = 50;
 
-export function computeLayout(width: number, height: number, s: ReaderSettings): PageLayout {
-  const margin = Math.min(s.margin, Math.floor(width * 0.12));
+export function computeLayout(width: number, height: number, s: ReaderSettings, fixed = false): PageLayout {
+  // A PDF page is already designed with its own margins: give it as much of the screen as possible.
+  const margin = fixed ? 10 : Math.min(s.margin, Math.floor(width * 0.12));
+  const header = fixed ? 34 : HEADER;
+  const footer = fixed ? 30 : FOOTER;
   const colWidth = Math.max(160, Math.floor(width - margin * 2));
-  const colHeight = Math.max(160, Math.floor(height - HEADER - FOOTER));
+  const colHeight = Math.max(160, Math.floor(height - header - footer));
   const gap = margin * 2;
   return {
     width,
@@ -32,8 +35,8 @@ export function computeLayout(width: number, height: number, s: ReaderSettings):
     colHeight,
     stride: colWidth + gap,
     left: margin,
-    top: HEADER,
-    key: [width, height, s.font, s.fontSize, s.lineHeight, s.margin, s.justify].join('|'),
+    top: header,
+    key: fixed ? [width, height, 'fixed'].join('|') : [width, height, s.font, s.fontSize, s.lineHeight, s.margin, s.justify].join('|'),
   };
 }
 

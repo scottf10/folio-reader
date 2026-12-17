@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev": "node scripts/copy-pdfjs.mjs && vite",
+    "build": "node scripts/copy-pdfjs.mjs && tsc --noEmit && vite build",
     "preview": "vite preview",
     "android:sync": "npm run build && cap sync android"
   },
@@ -23,6 +23,7 @@
     "dexie-react-hooks": "^4.4.0",
     "dompurify": "^3.5.1",
     "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
