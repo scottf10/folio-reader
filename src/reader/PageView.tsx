@@ -9,7 +9,8 @@ interface Props {
   layout: PageLayout;
   runningHead: string;
   bookmarked: boolean;
-  role: 'current' | 'upper' | 'under' | 'hidden';
+  /** `flap`: the back of the turning page */
+  role: 'current' | 'upper' | 'under' | 'hidden' | 'flap';
   /** Position in a two-page spread */
   side: 'single' | 'left' | 'right';
   /** Empty right-hand page at the end of a chapter */
@@ -25,7 +26,7 @@ function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, ro
     <div
       className={`page-view role-${role} side-${side} ${blank ? 'blank' : ''}`}
       data-key={dataKey}
-      aria-hidden={role === 'hidden' || role === 'under'}
+      aria-hidden={role === 'hidden' || role === 'under' || role === 'flap'}
     >
       <div className="running-head">{runningHead}</div>
       {bookmarked && <div className="ribbon" aria-label="Bookmarked page" />}

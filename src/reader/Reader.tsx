@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import type { Book, TocItem } from '../epub/parse';
+import { holdPdfRendering } from '../epub/pdf';
 import {
   addBookmark,
   addHighlight,
@@ -50,6 +51,12 @@ interface Turn {
 }
 
 const posKey = (p: Pos) => `${p.spine}:${p.page}`;
+/**
+ * React key for a page on the stage. Each page holds its whole chapter, shifted to one page, so
+ * the pages of a chapter share six slots: after a turn, the page that went out of use is
+ * reused for the new next page by shifting it, instead of building the chapter again.
+ */
+const viewKey = (p: Pos) => `${p.spine}:${((p.page % 6) + 6) % 6}`;
 /**
  * First page of the PDF spread holding page `s`. As in a printed book, the cover sits alone on
  * the right, then pages pair up as 2–3, 4–5, … (spine indexes 1–2, 3–4, …).
@@ -541,6 +548,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     [layout, settings.turn, step, spread],
   );
 
+  // Keep background PDF page drawing out of the way while a page turns.
+  const turning = !!turn;
+  useEffect(() => {
+    if (!fixed) return;
+    holdPdfRendering(turning);
+    return () => holdPdfRendering(false);
+  }, [turning, fixed]);
+
   useLayoutEffect(() => {
     if (turn && pendingStart.current) {
       const { p, then } = pendingStart.current;
@@ -554,14 +569,20 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         el.style.transform = '';
         el.style.boxShadow = '';
       });
+      // The leaf stays laid out between turns (see leaf-space below), just out of sight.
+      if (flapRef.current) flapRef.current.style.visibility = 'hidden';
+      if (castRef.current) castRef.current.style.opacity = '0';
     }
   }, [turn, applyP]);
 
   const animate = (from: Pt, to: Pt, ms: number, lift: number, done: () => void) => {
     busy.current = true;
-    const start = performance.now();
+    // The clock starts at the first frame drawn, so a slow first frame (the browser showing
+    // the turning page) delays the animation instead of making it jump ahead.
+    let start = -1;
     const ease = lift ? easeInOut : easeOut;
     const step = (now: number) => {
+      if (start < 0) start = now;
       const t = Math.min(1, (now - start) / ms);
       const e = ease(t);
       applyP({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e - Math.sin(Math.PI * e) * lift });
@@ -971,12 +992,16 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   add(prevPos, 'hidden');
   add(nextPos, 'hidden');
   add(curPos, 'hidden');
+  // Keep the pages in a fixed order. Which one is on top is set by its role, not its place in
+  // the document, and moving an element makes the browser lay out its whole chapter again.
+  views.sort((a, b) => a.pos.spine - b.pos.spine || viewKey(a.pos).localeCompare(viewKey(b.pos)));
 
   const runningHeadFor = (p: Pos, side: 'single' | 'left' | 'right') =>
     side === 'left' ? book.title : runningHead(p.spine);
   // What the back of the turning leaf shows: a faint mirror of the same page when reading
   // one page at a time, or the next spread's left-hand page in a two-page spread.
-  const backPage = turn ? (curlSpread ? turn.under : turn.upper) : null;
+  // Between turns it's already built for the next forward turn, so a tap only has to show it.
+  const backPage = turn ? (curlSpread ? turn.under : turn.upper) : curlSpread ? nextPos : cur ? curPos : null;
   const flapChapter = backPage && chapter(backPage.spine);
 
   const theme = THEMES[settings.theme];
@@ -1004,7 +1029,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           >
             {views.map(({ pos, role, side, blank }) => (
               <PageView
-                key={posKey(pos)}
+                key={viewKey(pos)}
                 dataKey={posKey(pos)}
                 chapter={chapter(pos.spine) ?? chapter(pos.spine - 1) ?? chapter(pos.spine + 1)!}
                 html={blank ? '' : htmlFor(pos.spine)}
@@ -1019,8 +1044,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
               />
             ))}
             {spread && <div className="gutter" aria-hidden="true" />}
-            {turn && settings.turn === 'curl' && backPage && (
-              <div className="leaf-space" style={{ left: spread ? layout.width : 0, width: layout.width, height: layout.height }}>
+            {settings.turn === 'curl' && backPage && (
+              <div
+                className={`leaf-space ${turn ? '' : 'idle'}`}
+                style={{ left: spread ? layout.width : 0, width: layout.width, height: layout.height }}
+              >
                 <div ref={castRef} className="cast-shadow" />
                 {flapChapter && (
                   <div className="flap-wrap">
@@ -1035,7 +1063,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
                           layout={layout}
                           runningHead={runningHeadFor(backPage, curlSpread ? 'left' : 'single')}
                           pageLabel={fixed ? `${backPage.spine + 1} of ${book.spine.length}` : undefined}
-                          role="current"
+                          role="flap"
                           side="single"
                           blank={false}
                         />

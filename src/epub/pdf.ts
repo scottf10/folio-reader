@@ -16,6 +16,17 @@ function pdfjs(): Promise<PdfJs> {
 }
 
 /** Thrown when a PDF needs a password (or the one given was wrong). */
+let renderHeld = false;
+const heldSteps: (() => void)[] = [];
+/**
+ * Pause drawing PDF pages in the background (during a page-turn animation, so it stays smooth)
+ * and resume it afterwards.
+ */
+export function holdPdfRendering(hold: boolean) {
+  renderHeld = hold;
+  if (!hold) heldSteps.splice(0).forEach((go) => go());
+}
+
 export class PdfPasswordError extends Error {
   constructor(public incorrect: boolean) {
     super(incorrect ? 'That password isn’t right.' : 'This PDF needs a password.');
@@ -98,7 +109,10 @@ export async function openPdf(data: ArrayBuffer | Blob, opts: { name?: string; p
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(vp.width);
     canvas.height = Math.ceil(vp.height);
-    await page.render({ canvas, viewport: vp, background: '#fff' }).promise;
+    const task = page.render({ canvas, viewport: vp, background: '#fff' });
+    // PDF.js draws in short steps on the main thread; hold them while a page is turning.
+    task.onContinue = (go: () => void) => (renderHeld ? heldSteps.push(go) : go());
+    await task.promise;
     const blob = await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('render failed'))), type, 0.9));
     canvas.width = canvas.height = 0; // free the pixels now
     const url = URL.createObjectURL(blob);
@@ -125,6 +139,11 @@ export async function openPdf(data: ArrayBuffer | Blob, opts: { name?: string; p
     entry.html = (async () => {
       const { url, page, base } = await render(index, RENDER_PX);
       entry.url = url;
+      // Decode the picture now, in the background, so the page doesn't stall the first time
+      // it comes into view halfway through a page turn.
+      const pre = new Image();
+      pre.src = url;
+      await pre.decode().catch(() => undefined);
       const W = base.width;
       const H = base.height;
       const text = await page.getTextContent().catch(() => null);

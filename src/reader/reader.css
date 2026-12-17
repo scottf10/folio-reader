@@ -714,3 +714,8 @@
 .side-right .book-columns .pdf-page { margin-left: 0; }
 .fixed-layout .stage.spread .side-left .page-window { transform: translateX(10px); }
 .fixed-layout .stage.spread .side-right .page-window { transform: translateX(-10px); }
+
+/* Between turns the leaf stays laid out (so a tap starts the curl at once), just unseen. */
+.leaf-space.idle { opacity: 0; }
+/* Each page lays out on its own: shifting or revealing one doesn't disturb the others. */
+.page-view { contain: layout style; }
