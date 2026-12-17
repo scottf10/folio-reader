@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import { FONTS, THEMES, type ReaderSettings } from './settings';
+import { indexText, locate } from './text';
 
 export interface PageLayout {
   /** Page box size */
@@ -58,6 +59,15 @@ export interface ChapterLayout {
   pages: number;
   /** Element id -> page index, for table-of-contents and footnote links */
   anchors: Record<string, number>;
+  /** Character offset at which each page starts (see text.ts) */
+  pageStarts: number[];
+}
+
+/** The page holding character `offset`. */
+export function pageForOffset(cl: ChapterLayout, offset: number): number {
+  let p = 0;
+  while (p + 1 < cl.pages && cl.pageStarts[p + 1] <= offset) p++;
+  return p;
 }
 
 /** Lay a chapter out offscreen and count its pages. */
@@ -86,6 +96,35 @@ export async function measureChapter(html: string, layout: PageLayout, s: Reader
     const x = el.getBoundingClientRect().left - origin;
     anchors[el.id] = Math.min(pages - 1, Math.max(0, Math.floor((x + 1) / layout.stride)));
   }
+
+  // Page start offsets: binary search for the first character laid out on each page.
+  const idx = indexText(cols);
+  const pageOfChar = (k: number): number => {
+    for (let j = k; j < Math.min(idx.total, k + 80); j++) {
+      const at = locate(idx, j);
+      if (!at || at.offset >= at.node.data.length) continue;
+      const r = document.createRange();
+      r.setStart(at.node, at.offset);
+      r.setEnd(at.node, at.offset + 1);
+      const rect = r.getBoundingClientRect();
+      if (rect.width || rect.height) return Math.floor((rect.left - origin + 1) / layout.stride);
+    }
+    return pages; // only invisible text from here on
+  };
+  const pageStarts = [0];
+  let lo = 0;
+  for (let p = 1; p < pages; p++) {
+    let a = lo;
+    let b = idx.total;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (pageOfChar(mid) >= p) b = mid;
+      else a = mid + 1;
+    }
+    pageStarts.push(a);
+    lo = a;
+  }
+
   host.remove();
-  return { html, pages, anchors };
+  return { html, pages, anchors, pageStarts };
 }

@@ -1,11 +1,36 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Book, TocItem } from '../epub/parse';
+import type { AnnotationRecord } from '../library/db';
 
-export function TocPanel({ book, current, onPick }: { book: Book; current: number; onPick: (item: TocItem) => void }) {
+type Tab = 'contents' | 'highlights' | 'bookmarks';
+
+interface Props {
+  book: Book;
+  current: number;
+  annotations: AnnotationRecord[];
+  chapterLabel: (spine: number) => string;
+  initialTab?: Tab;
+  onPick: (item: TocItem) => void;
+  onPickAnnotation: (a: AnnotationRecord) => void;
+  onDeleteAnnotation: (a: AnnotationRecord) => void;
+  onEditNote: (a: AnnotationRecord) => void;
+  onExport: () => void;
+  onCopyAll: () => void;
+}
+
+const fmtDate = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+export function TocPanel(props: Props) {
+  const { book, current, annotations, chapterLabel } = props;
+  const [tab, setTab] = useState<Tab>(props.initialTab ?? 'contents');
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    listRef.current?.querySelector('.toc-item.current')?.scrollIntoView({ block: 'center' });
-  }, []);
+    if (tab === 'contents') listRef.current?.querySelector('.toc-item.current')?.scrollIntoView({ block: 'center' });
+  }, [tab]);
+
+  const ordered = [...annotations].sort((a, b) => a.spine - b.spine || a.start - b.start);
+  const highlights = ordered.filter((a) => a.kind === 'highlight');
+  const bookmarks = ordered.filter((a) => a.kind === 'bookmark');
 
   // The current chapter is the last entry whose spine index is at or before the reading position.
   const flat: { item: TocItem; depth: number }[] = [];
@@ -20,8 +45,17 @@ export function TocPanel({ book, current, onPick }: { book: Book; current: numbe
     if (f.item.spineIndex >= 0 && f.item.spineIndex <= current) currentIdx = i;
   });
 
+  const grouped = (list: AnnotationRecord[]) => {
+    const out: { spine: number; items: AnnotationRecord[] }[] = [];
+    for (const a of list) {
+      if (out.at(-1)?.spine !== a.spine) out.push({ spine: a.spine, items: [] });
+      out.at(-1)!.items.push(a);
+    }
+    return out;
+  };
+
   return (
-    <aside className="sheet toc" role="dialog" aria-label="Contents">
+    <aside className="sheet toc" role="dialog" aria-label="Contents and annotations">
       <div className="sheet-head">
         {book.coverUrl && <img src={book.coverUrl} alt="" className="toc-cover" />}
         <div>
@@ -29,19 +63,118 @@ export function TocPanel({ book, current, onPick }: { book: Book; current: numbe
           <div className="toc-author">{book.author}</div>
         </div>
       </div>
-      <div className="toc-list" ref={listRef}>
-        {flat.map(({ item, depth }, i) => (
-          <button
-            key={i}
-            className={`toc-item ${i === currentIdx ? 'current' : ''}`}
-            style={{ paddingLeft: 20 + depth * 18 }}
-            disabled={item.spineIndex < 0}
-            onClick={() => onPick(item)}
-          >
-            {item.label}
+      <div className="tabs" role="tablist">
+        {(
+          [
+            ['contents', 'Contents'],
+            ['highlights', `Highlights${highlights.length ? ` ${highlights.length}` : ''}`],
+            ['bookmarks', `Bookmarks${bookmarks.length ? ` ${bookmarks.length}` : ''}`],
+          ] as [Tab, string][]
+        ).map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+            {label}
           </button>
         ))}
       </div>
+
+      <div className="toc-list" ref={listRef}>
+        {tab === 'contents' &&
+          flat.map(({ item, depth }, i) => (
+            <button
+              key={i}
+              className={`toc-item ${i === currentIdx ? 'current' : ''}`}
+              style={{ paddingLeft: 20 + depth * 18 }}
+              disabled={item.spineIndex < 0}
+              onClick={() => props.onPick(item)}
+            >
+              {item.label}
+            </button>
+          ))}
+
+        {tab === 'highlights' &&
+          (highlights.length ? (
+            grouped(highlights).map((g) => (
+              <section key={g.spine}>
+                <h4 className="anno-chapter">{chapterLabel(g.spine)}</h4>
+                {g.items.map((a) => (
+                  <div key={a.id} className="anno" onClick={() => props.onPickAnnotation(a)}>
+                    <span className={`anno-swatch hl-${a.color ?? 'yellow'} ${a.style === 'underline' ? 'ul' : ''}`} />
+                    <div className="anno-body">
+                      <div className="anno-text">{a.text}</div>
+                      {a.note && <div className="anno-note">{a.note}</div>}
+                      <div className="anno-meta">
+                        {fmtDate(a.createdAt)}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onEditNote(a);
+                          }}
+                        >
+                          {a.note ? 'Edit Note' : 'Add Note'}
+                        </button>
+                        <button
+                          className="danger"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onDeleteAnnotation(a);
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            ))
+          ) : (
+            <div className="anno-empty">
+              <strong>No highlights yet</strong>
+              Press and hold a word to select it, drag to extend, then pick a colour.
+            </div>
+          ))}
+
+        {tab === 'bookmarks' &&
+          (bookmarks.length ? (
+            bookmarks.map((a) => (
+              <div key={a.id} className="anno" onClick={() => props.onPickAnnotation(a)}>
+                <span className="anno-ribbon" aria-hidden="true" />
+                <div className="anno-body">
+                  <div className="anno-chapter-inline">{chapterLabel(a.spine)}</div>
+                  <div className="anno-text dim">{a.text}…</div>
+                  <div className="anno-meta">
+                    {fmtDate(a.createdAt)}
+                    <button
+                      className="danger"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onDeleteAnnotation(a);
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="anno-empty">
+              <strong>No bookmarks yet</strong>
+              Tap the bookmark button at the top of the page to mark your place.
+            </div>
+          ))}
+      </div>
+
+      {tab === 'highlights' && highlights.length > 0 && (
+        <div className="sheet-foot">
+          <button className="foot-btn" onClick={props.onCopyAll}>
+            Copy as Markdown
+          </button>
+          <button className="foot-btn primary" onClick={props.onExport}>
+            Export…
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

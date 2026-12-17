@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import type { Book, TocItem } from '../epub/parse';
-import { bookStyle, computeLayout, measureChapter, type ChapterLayout, type PageLayout } from './layout';
+import {
+  addBookmark,
+  addHighlight,
+  db,
+  deleteAnnotation,
+  updateAnnotation,
+  type AnnotationRecord,
+  type HighlightColor,
+} from '../library/db';
+import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLayout, type PageLayout } from './layout';
+import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
+import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
+import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
 import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
@@ -15,6 +28,15 @@ interface Pos {
 interface Loc {
   spine: number;
   frac: number;
+  /** Character offset of the page start; preferred over frac when present */
+  offset?: number;
+}
+interface Sel {
+  spine: number;
+  start: number;
+  end: number;
+  /** Set when the selection is an existing highlight being edited */
+  editId?: string;
 }
 interface Turn {
   dir: 'fwd' | 'back';
@@ -28,13 +50,14 @@ const TAP_ZONE = 0.3;
 
 interface ReaderProps {
   book: Book;
+  bookId: string;
   initialLoc?: Loc;
   /** Called (debounced) as the reading position changes. */
   onProgress?: (loc: Loc, progress: number, atEnd: boolean) => void;
   onClose: () => void;
 }
 
-export default function Reader({ book, initialLoc, onProgress, onClose }: ReaderProps) {
+export default function Reader({ book, bookId, initialLoc, onProgress, onClose }: ReaderProps) {
   const [settings, updateSettings] = useReaderSettings();
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -94,9 +117,16 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
   );
 
   const cur = chapter(loc.spine);
-  const page = cur ? Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages))) : 0;
+  const page = !cur
+    ? 0
+    : loc.offset != null
+      ? pageForOffset(cur, loc.offset)
+      : Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages)));
   const curPos: Pos = { spine: loc.spine, page };
-  const posToLoc = (p: Pos): Loc => ({ spine: p.spine, frac: p.page / (chapter(p.spine)?.pages ?? 1) });
+  const posToLoc = (p: Pos): Loc => {
+    const cl = chapter(p.spine);
+    return { spine: p.spine, frac: p.page / (cl?.pages ?? 1), offset: cl?.pageStarts[p.page] };
+  };
 
   useEffect(() => {
     ensure(loc.spine);
@@ -123,6 +153,149 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
   // ---- Chrome & panels ----
   const [chrome, setChrome] = useState(true);
   const [panel, setPanel] = useState<'none' | 'toc' | 'settings'>('none');
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // ---- Highlights & bookmarks ----
+  const annotations = useLiveQuery(
+    () => db.annotations.where('bookId').equals(bookId).toArray(),
+    [bookId],
+    [] as AnnotationRecord[],
+  );
+  const highlightsBySpine = useMemo(() => {
+    const m = new Map<number, AnnotationRecord[]>();
+    for (const a of annotations) if (a.kind === 'highlight') m.set(a.spine, [...(m.get(a.spine) ?? []), a]);
+    return m;
+  }, [annotations]);
+  const bookmarks = useMemo(() => annotations.filter((a) => a.kind === 'bookmark'), [annotations]);
+
+  const decoCache = useRef(new Map<number, { base: string; sig: string; out: string }>());
+  const htmlFor = (spine: number) => {
+    const base = chapter(spine)!.html;
+    const hs = highlightsBySpine.get(spine) ?? [];
+    const sig = hs.map((h) => `${h.id}:${h.start}:${h.end}:${h.color}:${h.style}:${h.note ? 1 : 0}`).join('|');
+    const hit = decoCache.current.get(spine);
+    if (hit && hit.base === base && hit.sig === sig) return hit.out;
+    const out = decorate(
+      base,
+      hs.map((h) => ({
+        id: h.id,
+        start: h.start,
+        end: h.end,
+        className: `hl hl-${h.color ?? 'yellow'}${h.style === 'underline' ? ' ul' : ''}${h.note ? ' has-note' : ''}`,
+      })),
+    );
+    decoCache.current.set(spine, { base, sig, out });
+    return out;
+  };
+  const pageRange = (pos: Pos): [number, number] => {
+    const cl = chapter(pos.spine)!;
+    return [cl.pageStarts[pos.page], pos.page + 1 < cl.pages ? cl.pageStarts[pos.page + 1] : Infinity];
+  };
+  const bookmarksOn = (pos: Pos) => {
+    if (!chapter(pos.spine)) return [];
+    const [s, e] = pageRange(pos);
+    return bookmarks.filter((b) => b.spine === pos.spine && b.start >= s && b.start < e);
+  };
+
+  /** The text root of the page on screen. */
+  const currentRoot = () =>
+    stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(curPos)}"] .book-columns`) ?? null;
+  const textOf = (start: number, end: number) => {
+    const root = currentRoot();
+    if (!root) return '';
+    return rangeFor(indexText(root), start, end)?.toString().replace(/\s+/g, ' ').trim() ?? '';
+  };
+
+  const toggleBookmark = async () => {
+    if (!cur) return;
+    const existing = bookmarksOn(curPos);
+    if (existing.length) {
+      await Promise.all(existing.map((b) => deleteAnnotation(b.id)));
+      setToast('Bookmark removed');
+      return;
+    }
+    const [s] = pageRange(curPos);
+    const root = currentRoot();
+    const total = root ? indexText(root).total : s;
+    await addBookmark(bookId, loc.spine, s, textOf(s, Math.min(total, s + 220)).slice(0, 140));
+    setToast('Page bookmarked');
+  };
+
+  const [sel, setSel] = useState<Sel | null>(null);
+  const [selDone, setSelDone] = useState(false);
+  const [selRects, setSelRects] = useState<Rect[]>([]);
+  const [noteFor, setNoteFor] = useState<{ sel?: Sel; annotation?: AnnotationRecord; quote: string; initial: string } | null>(
+    null,
+  );
+  const clearSel = () => {
+    setSel(null);
+    setSelDone(false);
+  };
+  useEffect(clearSel, [loc]);
+
+  // Selection rectangles, measured from the text of the page on screen.
+  useLayoutEffect(() => {
+    const root = sel && currentRoot();
+    if (!sel || !root) {
+      setSelRects([]);
+      return;
+    }
+    const win = root.parentElement!.getBoundingClientRect();
+    const idx = indexText(root);
+    const rects: Rect[] = [];
+    for (let i = 0; i < idx.nodes.length; i++) {
+      const ns = idx.starts[i];
+      const node = idx.nodes[i];
+      if (ns + node.data.length <= sel.start || ns >= sel.end) continue;
+      const r = document.createRange();
+      r.setStart(node, Math.max(0, sel.start - ns));
+      r.setEnd(node, Math.min(node.data.length, sel.end - ns));
+      for (const c of Array.from(r.getClientRects())) {
+        if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
+        rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+      }
+    }
+    setSelRects(rects);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, page, loc.spine, layout, annotations]);
+
+  const lastColor = () => (localStorage.getItem('folio.hlColor') as HighlightColor) || 'yellow';
+  const editing = sel?.editId ? annotations.find((a) => a.id === sel.editId) : undefined;
+  const applyHighlight = async (fields: { color?: HighlightColor; style: 'highlight' | 'underline' }) => {
+    if (!sel) return;
+    if (fields.color) localStorage.setItem('folio.hlColor', fields.color);
+    if (editing) await updateAnnotation(editing.id, fields);
+    else await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, { color: fields.color ?? lastColor(), style: fields.style });
+    clearSel();
+  };
+  const copyText = async (text: string, done = 'Copied') => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    setToast(done);
+  };
+  const saveNote = async (note: string) => {
+    const n = noteFor;
+    setNoteFor(null);
+    if (!n) return;
+    const id = n.annotation?.id ?? n.sel?.editId;
+    if (id) await updateAnnotation(id, { note: note || undefined });
+    else if (n.sel && note) await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textOf, { color: lastColor(), note });
+  };
+  const chapterLabel = (spine: number) => findChapterLabel(book.toc, spine) ?? `Section ${spine + 1}`;
+  const markdown = () => annotationsMarkdown(book.title, book.author, annotations, chapterLabel);
 
   // ---- Page turning ----
   const [turn, setTurn] = useState<Turn | null>(null);
@@ -269,7 +442,55 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
     blocked: boolean;
     target: EventTarget | null;
     P: Pt | null;
+    /** What this gesture is doing */
+    mode: 'turn' | 'select' | 'handle-start' | 'handle-end' | 'dismiss';
+    /** Long-press timer */
+    lp?: ReturnType<typeof setTimeout>;
+    /** Word first selected by the long press, and the chapter text */
+    anchor?: [number, number];
+    text?: string;
+    /** Finger-to-line offset when grabbing a handle */
+    grabDy?: number;
   } | null>(null);
+
+  /** Character offset under a point on the current page, or null. */
+  const caretOffset = (x: number, y: number): number | null => {
+    const root = currentRoot();
+    if (!root) return null;
+    let node: Node | null = null;
+    let off = 0;
+    const d = document as Document & {
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    if (d.caretPositionFromPoint) {
+      const p = d.caretPositionFromPoint(x, y);
+      if (p) [node, off] = [p.offsetNode, p.offset];
+    } else if (d.caretRangeFromPoint) {
+      const r = d.caretRangeFromPoint(x, y);
+      if (r) [node, off] = [r.startContainer, r.startOffset];
+    }
+    if (!node || !root.contains(node)) return null;
+    return offsetOf(root, node, off);
+  };
+
+  const startSelection = () => {
+    const g = gesture.current;
+    if (!g || g.dragging || g.mode !== 'turn' || turnRef.current) return;
+    const root = currentRoot();
+    const off = caretOffset(g.x, g.y);
+    if (!root || off == null) return;
+    const text = fullText(indexText(root));
+    const [a, b] = wordAt(text, off);
+    if (b <= a || !text.slice(a, b).trim()) return;
+    g.mode = 'select';
+    g.anchor = [a, b];
+    g.text = text;
+    setSel({ spine: loc.spine, start: a, end: b });
+    setSelDone(false);
+    setChrome(false);
+    navigator.vibrate?.(10);
+  };
 
   const stageXY = (e: React.PointerEvent) => {
     const r = stageRef.current!.getBoundingClientRect();
@@ -277,9 +498,9 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    if (panel !== 'none' || busy.current || e.button !== 0) return;
+    if (panel !== 'none' || noteFor || busy.current || e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    gesture.current = {
+    const g: NonNullable<typeof gesture.current> = {
       x: e.clientX,
       y: e.clientY,
       lastX: e.clientX,
@@ -289,7 +510,23 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
       blocked: false,
       target: e.target,
       P: null,
+      mode: 'turn',
     };
+    gesture.current = g;
+    const handle = (e.target as HTMLElement).closest?.('[data-handle]') as HTMLElement | null;
+    if (sel && handle && selRects.length) {
+      const start = handle.dataset.handle === 'start';
+      const r = start ? selRects[0] : selRects[selRects.length - 1];
+      g.mode = start ? 'handle-start' : 'handle-end';
+      g.grabDy = r.y + r.h / 2 - e.clientY;
+      setSelDone(false);
+      return;
+    }
+    if (sel) {
+      g.mode = 'dismiss';
+      return;
+    }
+    if (!turnRef.current) g.lp = setTimeout(startSelection, 450);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -297,6 +534,28 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
     if (!g || !layout || g.blocked) return;
     const dx = e.clientX - g.x;
     const dy = e.clientY - g.y;
+
+    if (g.mode === 'select' && g.anchor && g.text != null) {
+      const off = caretOffset(e.clientX, e.clientY);
+      if (off == null) return;
+      const [a, b] = g.anchor;
+      const [ws, we] = wordAt(g.text, off);
+      setSel((s) => s && (off >= b ? { ...s, start: a, end: Math.max(we, off) } : off < a ? { ...s, start: Math.min(ws, off), end: b } : { ...s, start: a, end: b }));
+      return;
+    }
+    if (g.mode === 'handle-start' || g.mode === 'handle-end') {
+      const off = caretOffset(e.clientX, e.clientY + (g.grabDy ?? 0));
+      if (off == null) return;
+      setSel((s) =>
+        !s ? s : g.mode === 'handle-start' ? (off < s.end ? { ...s, start: off } : s) : off > s.start ? { ...s, end: off } : s,
+      );
+      return;
+    }
+    if (g.mode === 'dismiss') return;
+    if (g.lp && Math.hypot(dx, dy) > 8) {
+      clearTimeout(g.lp);
+      g.lp = undefined;
+    }
     const dt = Math.max(1, e.timeStamp - g.lastT);
     g.vx = (e.clientX - g.lastX) / dt;
     g.lastX = e.clientX;
@@ -333,6 +592,15 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
     const g = gesture.current;
     gesture.current = null;
     if (!g || !layout) return;
+    if (g.lp) clearTimeout(g.lp);
+    if (g.mode === 'select' || g.mode === 'handle-start' || g.mode === 'handle-end') {
+      setSelDone(true);
+      return;
+    }
+    if (g.mode === 'dismiss') {
+      clearSel();
+      return;
+    }
     const W = layout.width;
     if (g.dragging) {
       const t = turnRef.current;
@@ -348,6 +616,15 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
       return;
     }
     if (g.blocked) return;
+    // Tap on a highlight: edit it.
+    const mark = (g.target as HTMLElement | null)?.closest?.('mark.hl[data-id]') as HTMLElement | null;
+    const tapped = mark && annotations.find((a) => a.id === mark.dataset.id);
+    if (tapped) {
+      setSel({ spine: tapped.spine, start: tapped.start, end: tapped.end, editId: tapped.id });
+      setSelDone(true);
+      setChrome(false);
+      return;
+    }
     // Tap
     const link = (g.target as HTMLElement | null)?.closest?.('a[href]');
     if (link) {
@@ -366,20 +643,25 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
 
   // ---- Navigation ----
   const goTo = useCallback(
-    async (spine: number, fragment?: string) => {
+    async (spine: number, fragment?: string, offset?: number) => {
       if (spine < 0) return;
       setPanel('none');
       setChrome(false);
       const cl = await ensure(spine);
       if (!cl) return;
-      const p = fragment ? (cl.anchors[fragment] ?? 0) : 0;
-      setLoc({ spine, frac: p / cl.pages });
+      const p = offset != null ? pageForOffset(cl, offset) : fragment ? (cl.anchors[fragment] ?? 0) : 0;
+      setLoc({ spine, frac: p / cl.pages, offset: offset ?? cl.pageStarts[p] });
     },
     [ensure],
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (noteFor) return;
+      if (sel) {
+        if (e.key === 'Escape') clearSel();
+        return;
+      }
       if (panel !== 'none') {
         if (e.key === 'Escape') setPanel('none');
         return;
@@ -441,6 +723,7 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
 
   return (
     <div
+      onContextMenu={(e) => e.preventDefault()}
       className={`reader theme-${settings.theme}`}
       style={{ ...(layout ? bookStyle(layout, settings) : {}), background: theme.chrome, color: theme.ink }}
     >
@@ -459,6 +742,8 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
                 key={posKey(pos)}
                 dataKey={posKey(pos)}
                 chapter={chapter(pos.spine)!}
+                html={htmlFor(pos.spine)}
+                bookmarked={bookmarksOn(pos).length > 0}
                 page={pos.page}
                 layout={layout}
                 runningHead={runningHead(pos.spine)}
@@ -474,6 +759,8 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
                       <PageView
                         dataKey="flap"
                         chapter={flapChapter}
+                        html={htmlFor(turn.upper.spine)}
+                        bookmarked={bookmarksOn(turn.upper).length > 0}
                         page={turn.upper.page}
                         layout={layout}
                         runningHead={runningHead(turn.upper.spine)}
@@ -489,7 +776,32 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
             {!cur && <div className="loading">Opening…</div>}
           </div>
         )}
+        {sel && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
       </div>
+
+      {sel && selDone && selRects.length > 0 && (
+        <SelectionMenu
+          rects={selRects}
+          editing={!!editing}
+          color={editing?.color}
+          underline={editing?.style === 'underline'}
+          hasNote={!!editing?.note}
+          onColor={(color) => applyHighlight({ color, style: 'highlight' })}
+          onUnderline={() => applyHighlight({ color: editing?.color, style: 'underline' })}
+          onNote={() => {
+            setNoteFor({ sel, quote: textOf(sel.start, sel.end), initial: editing?.note ?? '' });
+            clearSel();
+          }}
+          onCopy={() => {
+            copyText(textOf(sel.start, sel.end));
+            clearSel();
+          }}
+          onDelete={() => {
+            if (editing) deleteAnnotation(editing.id);
+            clearSel();
+          }}
+        />
+      )}
 
       <header className={`reader-bar top ${chrome ? 'shown' : ''}`}>
         <button className="bar-btn" onClick={onClose} aria-label="Back to library">
@@ -497,8 +809,18 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
         </button>
         <div className="bar-title">{book.title}</div>
         <div className="bar-actions">
-          <button className="bar-btn" onClick={() => setPanel('toc')} aria-label="Contents">
+          <button className="bar-btn" onClick={() => setPanel('toc')} aria-label="Contents and highlights">
             ☰
+          </button>
+          <button
+            className={`bar-btn bookmark ${cur && bookmarksOn(curPos).length ? 'on' : ''}`}
+            onClick={toggleBookmark}
+            aria-label={cur && bookmarksOn(curPos).length ? 'Remove bookmark' : 'Bookmark this page'}
+            aria-pressed={!!(cur && bookmarksOn(curPos).length)}
+          >
+            <svg width="18" height="20" viewBox="0 0 18 20" aria-hidden="true">
+              <path d="M3 1.5h12v17l-6-4.2-6 4.2z" strokeWidth="1.7" strokeLinejoin="round" />
+            </svg>
           </button>
           <button className="bar-btn aa" onClick={() => setPanel('settings')} aria-label="Appearance">
             <span>A</span>A
@@ -517,7 +839,32 @@ export default function Reader({ book, initialLoc, onProgress, onClose }: Reader
       </footer>
 
       {panel !== 'none' && <div className="scrim" onClick={() => setPanel('none')} />}
-      {panel === 'toc' && <TocPanel book={book} current={loc.spine} onPick={(i) => goTo(i.spineIndex, i.fragment)} />}
+      {panel === 'toc' && (
+        <TocPanel
+          book={book}
+          current={loc.spine}
+          annotations={annotations}
+          chapterLabel={chapterLabel}
+          onPick={(i) => goTo(i.spineIndex, i.fragment)}
+          onPickAnnotation={(a) => goTo(a.spine, undefined, a.start)}
+          onDeleteAnnotation={(a) => deleteAnnotation(a.id)}
+          onEditNote={(a) => setNoteFor({ annotation: a, quote: a.text, initial: a.note ?? '' })}
+          onCopyAll={() => copyText(markdown(), 'Highlights copied as Markdown')}
+          onExport={async () => {
+            try {
+              const how = await shareMarkdown(book.title, markdown());
+              if (how === 'downloaded') setToast('Highlights saved as a Markdown file');
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (!/cancel/i.test(msg)) setToast(`Couldn’t export: ${msg}`);
+            }
+          }}
+        />
+      )}
+      {noteFor && (
+        <NoteEditor quote={noteFor.quote} initial={noteFor.initial} onSave={saveNote} onClose={() => setNoteFor(null)} />
+      )}
+      {toast && <div className="reader-toast">{toast}</div>}
       {panel === 'settings' && <SettingsPanel settings={settings} update={updateSettings} />}
     </div>
   );

@@ -6,6 +6,28 @@ export type ReadStatus = 'none' | 'want' | 'reading' | 'finished';
 export interface Loc {
   spine: number;
   frac: number;
+  /** Character offset in the chapter (preferred over frac when present) */
+  offset?: number;
+}
+
+export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple';
+export const HIGHLIGHT_COLORS: HighlightColor[] = ['yellow', 'green', 'blue', 'pink', 'purple'];
+
+export interface AnnotationRecord {
+  id: string;
+  bookId: string;
+  kind: 'highlight' | 'bookmark';
+  spine: number;
+  /** Character offsets in the chapter text; a bookmark has start === end */
+  start: number;
+  end: number;
+  /** Highlighted text, or a bookmark's opening words */
+  text: string;
+  color?: HighlightColor;
+  style?: 'highlight' | 'underline';
+  note?: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface BookRecord {
@@ -42,6 +64,7 @@ export const db = new Dexie('folio') as Dexie & {
   books: EntityTable<BookRecord, 'id'>;
   files: EntityTable<FileRecord, 'id'>;
   collections: EntityTable<CollectionRecord, 'id'>;
+  annotations: EntityTable<AnnotationRecord, 'id'>;
 };
 
 db.version(1).stores({
@@ -50,6 +73,12 @@ db.version(1).stores({
   files: 'id',
   collections: 'id, name, createdAt',
 });
+db.version(2).stores({
+  annotations: 'id, bookId, [bookId+spine], createdAt',
+});
+
+export const newId = (prefix: string) =>
+  `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 async function fingerprint(buf: ArrayBuffer): Promise<string> {
   if (crypto?.subtle) {
@@ -119,9 +148,10 @@ export async function seedSamples() {
 }
 
 export async function deleteBooks(ids: string[]) {
-  await db.transaction('rw', db.books, db.files, async () => {
+  await db.transaction('rw', db.books, db.files, db.annotations, async () => {
     await db.books.bulkDelete(ids);
     await db.files.bulkDelete(ids);
+    await db.annotations.where('bookId').anyOf(ids).delete();
   });
 }
 
@@ -158,7 +188,7 @@ export async function removeFromCollection(ids: string[], collectionId: string) 
 }
 
 export async function createCollection(name: string): Promise<string> {
-  const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const id = newId('c');
   await db.collections.add({ id, name: name.trim() || 'Untitled Collection', createdAt: Date.now() });
   return id;
 }
@@ -193,4 +223,69 @@ export async function saveProgress(id: string, loc: Loc, progress: number, atEnd
 
 export async function loadBookFile(id: string): Promise<Blob | undefined> {
   return (await db.files.get(id))?.blob;
+}
+
+// ---------- Highlights & bookmarks ----------
+
+/**
+ * Save a highlight over [start, end). Highlights it overlaps are merged into it,
+ * keeping their notes, the way a reader expects when re-highlighting a passage.
+ */
+export async function addHighlight(
+  bookId: string,
+  spine: number,
+  start: number,
+  end: number,
+  textOf: (start: number, end: number) => string,
+  fields: Partial<Pick<AnnotationRecord, 'color' | 'style' | 'note'>>,
+): Promise<string> {
+  return db.transaction('rw', db.annotations, async () => {
+    const overlapping = (await db.annotations.where({ bookId, spine }).toArray()).filter(
+      (a) => a.kind === 'highlight' && a.start < end && a.end > start,
+    );
+    const s = Math.min(start, ...overlapping.map((a) => a.start));
+    const e = Math.max(end, ...overlapping.map((a) => a.end));
+    const notes = [...overlapping.map((a) => a.note), fields.note].filter(Boolean);
+    const now = Date.now();
+    const id = newId('h');
+    await db.annotations.bulkDelete(overlapping.map((a) => a.id));
+    await db.annotations.add({
+      id,
+      bookId,
+      kind: 'highlight',
+      spine,
+      start: s,
+      end: e,
+      text: textOf(s, e),
+      color: fields.color ?? overlapping[0]?.color ?? 'yellow',
+      style: fields.style ?? overlapping[0]?.style ?? 'highlight',
+      note: notes.length ? [...new Set(notes)].join('\n\n') : undefined,
+      createdAt: Math.min(now, ...overlapping.map((a) => a.createdAt)),
+      updatedAt: now,
+    });
+    return id;
+  });
+}
+
+export async function updateAnnotation(id: string, patch: Partial<AnnotationRecord>) {
+  await db.annotations.update(id, { ...patch, updatedAt: Date.now() });
+}
+
+export async function deleteAnnotation(id: string) {
+  await db.annotations.delete(id);
+}
+
+export async function addBookmark(bookId: string, spine: number, offset: number, text: string) {
+  const now = Date.now();
+  await db.annotations.add({
+    id: newId('m'),
+    bookId,
+    kind: 'bookmark',
+    spine,
+    start: offset,
+    end: offset,
+    text,
+    createdAt: now,
+    updatedAt: now,
+  });
 }

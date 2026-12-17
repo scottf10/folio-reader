@@ -35,6 +35,7 @@ export default function App() {
       <Reader
         key={open.record.id}
         book={open.book}
+        bookId={open.record.id}
         initialLoc={open.record.loc}
         onProgress={(loc, progress, atEnd) => saveProgress(open.record.id, loc, progress, atEnd)}
         onClose={() => {
