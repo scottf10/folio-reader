@@ -51,7 +51,12 @@ function byName(root: Document | Element, name: string): Element[] {
 }
 
 export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
-  const zip = await JSZip.loadAsync(data);
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(data);
+  } catch {
+    throw new Error('it isn’t a valid EPUB file.');
+  }
   const read = async (path: string) => {
     const f = zip.file(path);
     if (!f) throw new Error(`Missing file in EPUB: ${path}`);
@@ -63,7 +68,7 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
   // 1. container.xml -> package document
   const container = parse(await read('META-INF/container.xml'));
   const opfPath = byName(container, 'rootfile')[0]?.getAttribute('full-path');
-  if (!opfPath) throw new Error('This file is not a valid EPUB (no package document).');
+  if (!opfPath) throw new Error('it isn’t a valid EPUB file (no package document).');
   const opf = parse(await read(opfPath));
 
   if (zip.file('META-INF/encryption.xml')) {

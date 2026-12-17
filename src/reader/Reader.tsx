@@ -26,7 +26,15 @@ interface Turn {
 const posKey = (p: Pos) => `${p.spine}:${p.page}`;
 const TAP_ZONE = 0.3;
 
-export default function Reader({ book, bookId, onClose }: { book: Book; bookId: string; onClose: () => void }) {
+interface ReaderProps {
+  book: Book;
+  initialLoc?: Loc;
+  /** Called (debounced) as the reading position changes. */
+  onProgress?: (loc: Loc, progress: number, atEnd: boolean) => void;
+  onClose: () => void;
+}
+
+export default function Reader({ book, initialLoc, onProgress, onClose }: ReaderProps) {
   const [settings, updateSettings] = useReaderSettings();
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -81,17 +89,9 @@ export default function Reader({ book, bookId, onClose }: { book: Book; bookId: 
   const chapter = (i: number) => cache.current.map.get(i);
 
   // ---- Position ----
-  const storeKey = `folio.pos.${bookId}`;
-  const [loc, setLoc] = useState<Loc>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storeKey) ?? 'null');
-      if (saved && saved.spine < book.spine.length) return saved;
-    } catch {
-      /* ignore */
-    }
-    return { spine: 0, frac: 0 };
-  });
-  useEffect(() => localStorage.setItem(storeKey, JSON.stringify(loc)), [loc, storeKey]);
+  const [loc, setLoc] = useState<Loc>(() =>
+    initialLoc && initialLoc.spine < book.spine.length ? initialLoc : { spine: 0, frac: 0 },
+  );
 
   const cur = chapter(loc.spine);
   const page = cur ? Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages))) : 0;
@@ -400,6 +400,27 @@ export default function Reader({ book, bookId, onClose }: { book: Book; bookId: 
   const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
   const percent = Math.round((doneSize / totalSize) * 100);
   const pagesLeft = cur ? cur.pages - page - 1 : 0;
+  const atEnd = !!cur && loc.spine === book.spine.length - 1 && page === cur.pages - 1;
+
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const latest = useRef<[Loc, number, boolean] | null>(null);
+  useEffect(() => {
+    if (!cur) return;
+    latest.current = [loc, atEnd ? 1 : doneSize / totalSize, atEnd];
+    const t = setTimeout(() => {
+      if (latest.current) onProgressRef.current?.(...latest.current);
+      latest.current = null;
+    }, 400);
+    return () => clearTimeout(t);
+  }, [loc, cur, atEnd, doneSize, totalSize]);
+  // Save straight away when the book is closed.
+  useEffect(
+    () => () => {
+      if (latest.current) onProgressRef.current?.(...latest.current);
+    },
+    [],
+  );
 
   const views: { pos: Pos; role: 'current' | 'upper' | 'under' | 'hidden' }[] = [];
   const add = (pos: Pos | null, role: (typeof views)[number]['role']) => {
