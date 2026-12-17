@@ -78,7 +78,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   // Two pages side by side when a tablet is held sideways (and both pages stay a readable width).
   const spreadW = Math.min(Math.floor(size.w / 2), Math.round(size.h * 0.75));
   const fixed = book.fixedLayout;
-  const spread = settings.spread && !fixed && size.w > size.h && spreadW >= 330;
+  const spread = settings.spread && size.w > size.h && spreadW >= 330;
+  /** PDF in landscape: two consecutive PDF pages (each its own "chapter") side by side. */
+  const fixedSpread = spread && fixed;
   const pageW = spread ? spreadW : size.w <= 900 ? size.w : Math.min(size.w, Math.round(size.h * 0.78));
   /** Pages per screen */
   const step = spread ? 2 : 1;
@@ -169,17 +171,22 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     [readInKey],
   );
 
-  const cur = chapter(loc.spine);
+  /** First page of the screen: in a PDF spread, pages pair up as 1–2, 3–4, … */
+  const viewSpine = fixedSpread ? loc.spine - (loc.spine % 2) : loc.spine;
+  const hasSpine = (i: number) => i >= 0 && i < book.spine.length;
+  /** A PDF spread is ready once both of its pages are. */
+  const screenReady = (i: number) => !!chapter(i) && (!fixedSpread || !hasSpine(i + 1) || !!chapter(i + 1));
+  const cur = screenReady(viewSpine) ? chapter(viewSpine) : undefined;
   const rawPage = !cur
     ? 0
     : loc.offset != null
       ? pageForOffset(cur, loc.offset)
       : Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages)));
   // In a spread, `page` is the left-hand page.
-  const page = rawPage - (rawPage % step);
+  const page = fixedSpread ? 0 : rawPage - (rawPage % step);
   /** First page of the last screen of a chapter */
   const lastScreen = (cl: ChapterLayout) => cl.pages - 1 - ((cl.pages - 1) % step);
-  const curPos: Pos = { spine: loc.spine, page };
+  const curPos: Pos = { spine: viewSpine, page };
   const posToLoc = (p: Pos): Loc => {
     const cl = chapter(p.spine);
     return { spine: p.spine, frac: p.page / (cl?.pages ?? 1), offset: cl?.pageStarts[p.page] };
@@ -194,11 +201,20 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     ensure(loc.spine);
     ensure(loc.spine + 1);
     ensure(loc.spine - 1);
-  }, [ensure, loc.spine, fixed]);
+    if (fixedSpread) {
+      // This spread's other page, and both pages of the spreads either side.
+      const v = loc.spine - (loc.spine % 2);
+      for (const i of [v, v + 1, v + 2, v + 3, v - 1, v - 2]) ensure(i);
+    }
+  }, [ensure, loc.spine, fixed, fixedSpread]);
 
   const nextPos: Pos | null = !cur
     ? null
-    : page + step < cur.pages
+    : fixedSpread
+      ? hasSpine(viewSpine + 2) && screenReady(viewSpine + 2)
+        ? { spine: viewSpine + 2, page: 0 }
+        : null
+      : page + step < cur.pages
       ? { spine: loc.spine, page: page + step }
       : chapter(loc.spine + 1)
         ? { spine: loc.spine + 1, page: 0 }
@@ -206,7 +222,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const prevChapter = chapter(loc.spine - 1);
   const prevPos: Pos | null = !cur
     ? null
-    : page > 0
+    : fixedSpread
+      ? viewSpine >= 2 && screenReady(viewSpine - 2)
+        ? { spine: viewSpine - 2, page: 0 }
+        : null
+      : page > 0
       ? { spine: loc.spine, page: page - step }
       : prevChapter
         ? { spine: loc.spine - 1, page: lastScreen(prevChapter) }
@@ -262,22 +282,30 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     return [cl.pageStarts[pos.page], pos.page + 1 < cl.pages ? cl.pageStarts[pos.page + 1] : Infinity];
   };
   /** Pages on screen for a position: one, or two in a spread. */
-  const pagesAt = (pos: Pos): Pos[] => (spread ? [pos, { spine: pos.spine, page: pos.page + 1 }] : [pos]);
+  const pagesAt = (pos: Pos): Pos[] =>
+    !spread ? [pos] : fixedSpread ? [pos, { spine: pos.spine + 1, page: 0 }] : [pos, { spine: pos.spine, page: pos.page + 1 }];
   const bookmarksOnScreen = (pos: Pos) => pagesAt(pos).flatMap(bookmarksOn);
   const bookmarksOn = (pos: Pos) => {
     if (!chapter(pos.spine) || viewLang) return [];
+    if (fixedSpread && !hasSpine(pos.spine)) return [];
     const [s, e] = pageRange(pos);
     return bookmarks.filter((b) => b.spine === pos.spine && b.start >= s && b.start < e);
   };
 
   /** Text roots of the pages on screen (each holds the whole chapter, shifted to its page). */
-  const currentRoots = () =>
+  const screenRoots = () =>
     pagesAt(curPos)
-      .map((p) => stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(p)}"]:not(.blank) .book-columns`))
-      .filter((r): r is HTMLElement => !!r);
-  const currentRoot = () => currentRoots()[0] ?? null;
-  const textOf = (start: number, end: number) => {
-    const root = currentRoot();
+      .map((p) => ({
+        spine: p.spine,
+        root: stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(p)}"]:not(.blank) .book-columns`),
+      }))
+      .filter((r): r is { spine: number; root: HTMLElement } => !!r.root);
+  /** Text roots on screen showing chapter `spine` (in a PDF spread, each page is its own chapter). */
+  const rootsFor = (spine: number) => screenRoots().filter((r) => r.spine === spine).map((r) => r.root);
+  const rootFor = (spine: number) => rootsFor(spine)[0] ?? null;
+  /** Text between two offsets of chapter `spine`, read from the page on screen. */
+  const textIn = (spine: number) => (start: number, end: number) => {
+    const root = rootFor(spine);
     if (!root) return '';
     return rangeFor(indexText(root), start, end)?.toString().replace(/\s+/g, ' ').trim() ?? '';
   };
@@ -291,9 +319,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       return;
     }
     const [s] = pageRange(curPos);
-    const root = currentRoot();
+    const root = rootFor(curPos.spine);
     const total = root ? indexText(root).total : s;
-    await addBookmark(bookId, loc.spine, s, textOf(s, Math.min(total, s + 220)).slice(0, 140));
+    await addBookmark(bookId, curPos.spine, s, textIn(curPos.spine)(s, Math.min(total, s + 220)).slice(0, 140));
     setToast('Page bookmarked');
   };
 
@@ -341,7 +369,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   // Selection rectangles, measured from the text of the page on screen.
   useLayoutEffect(() => {
-    const roots = sel ? currentRoots() : [];
+    const roots = sel ? rootsFor(sel.spine) : [];
     if (!sel || !roots.length) {
       setSelRects([]);
       return;
@@ -371,11 +399,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   const lastColor = () => (localStorage.getItem('folio.hlColor') as HighlightColor) || 'yellow';
   const editing = sel?.editId ? annotations.find((a) => a.id === sel.editId) : undefined;
-  const chapterLabel = (spine: number) => findChapterLabel(book.toc, spine) ?? `Section ${spine + 1}`;
+  const chapterLabel = (spine: number) => findChapterLabel(book.toc, spine, fixed) ?? `Section ${spine + 1}`;
   /** Highlight the selection in the last-used colour and switch the menu to the palette. */
   const highlightSelection = async () => {
     if (!sel) return;
-    const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, {
+    const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textIn(sel.spine), {
       color: lastColor(),
       style: 'highlight',
       chapter: chapterLabel(sel.spine),
@@ -387,7 +415,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     if (fields.color) localStorage.setItem('folio.hlColor', fields.color);
     if (sel.editId) await updateAnnotation(sel.editId, fields);
     else {
-      const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, {
+      const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textIn(sel.spine), {
         color: fields.color ?? lastColor(),
         style: fields.style,
         chapter: chapterLabel(sel.spine),
@@ -419,7 +447,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     const id = n.annotation?.id ?? n.sel?.editId;
     if (id) await updateAnnotation(id, { note: note || undefined });
     else if (n.sel && note)
-      await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textOf, {
+      await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textIn(n.sel.spine), {
         color: lastColor(),
         note,
         chapter: chapterLabel(n.sel.spine),
@@ -440,7 +468,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const upperEl = () => {
     const t = turnRef.current;
     if (!t) return null;
-    const leaf = spread ? { spine: t.upper.spine, page: t.upper.page + 1 } : t.upper;
+    const leaf = pagesAt(t.upper)[spread ? 1 : 0];
     return stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(leaf)}"]`) ?? null;
   };
 
@@ -591,11 +619,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     text?: string;
     /** Finger-to-line offset when grabbing a handle */
     grabDy?: number;
+    /** Chapter the selection is in (PDF spreads show two) */
+    spine?: number;
   } | null>(null);
 
-  /** Character offset under a point on the current page, or null. */
-  const caretOffset = (x: number, y: number): number | null => {
-    const roots = currentRoots();
+  /** Character offset under a point on the current page (only in chapter `only`, if given), or null. */
+  const caretAt = (x: number, y: number, only?: number): { spine: number; off: number } | null => {
+    const found = screenRoots().filter((r) => only == null || r.spine === only);
+    const roots = found.map((r) => r.root);
     if (!roots.length) return null;
     let node: Node | null = null;
     let off = 0;
@@ -610,24 +641,27 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       const r = d.caretRangeFromPoint(x, y);
       if (r) [node, off] = [r.startContainer, r.startOffset];
     }
-    const root = node && roots.find((r) => r.contains(node));
-    if (!node || !root) return null;
-    return offsetOf(root, node, off);
+    const hit = node && found.find((r) => r.root.contains(node));
+    if (!node || !hit) return null;
+    return { spine: hit.spine, off: offsetOf(hit.root, node, off) };
   };
+  const caretOffset = (x: number, y: number) => caretAt(x, y, gesture.current?.spine ?? sel?.spine)?.off ?? null;
 
   const startSelection = () => {
     const g = gesture.current;
     if (!g || g.dragging || (g.mode !== 'turn' && g.mode !== 'mouse') || turnRef.current) return;
-    const root = currentRoot();
-    const off = caretOffset(g.x, g.y);
-    if (!root || off == null) return;
+    const hit = caretAt(g.x, g.y);
+    const root = hit && rootFor(hit.spine);
+    if (!hit || !root) return;
+    const off = hit.off;
     const text = fullText(indexText(root));
     const [a, b] = wordAt(text, off);
     if (b <= a || !text.slice(a, b).trim()) return;
     g.mode = 'select';
     g.anchor = [a, b];
     g.text = text;
-    setSel({ spine: loc.spine, start: a, end: b });
+    g.spine = hit.spine;
+    setSel({ spine: hit.spine, start: a, end: b });
     setSelDone(false);
     setChrome(false);
     navigator.vibrate?.(10);
@@ -684,13 +718,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   /** Double-click selects a word. */
   const onDoubleClick = (e: React.MouseEvent) => {
     if (sel || turnRef.current || panel !== 'none') return;
-    const root = currentRoot();
-    const off = caretOffset(e.clientX, e.clientY);
-    if (!root || off == null) return;
+    const hit = caretAt(e.clientX, e.clientY);
+    const root = hit && rootFor(hit.spine);
+    if (!hit || !root) return;
     const text = fullText(indexText(root));
-    const [a, b] = wordAt(text, off);
+    const [a, b] = wordAt(text, hit.off);
     if (b <= a || !text.slice(a, b).trim()) return;
-    setSel({ spine: loc.spine, start: a, end: b });
+    setSel({ spine: hit.spine, start: a, end: b });
     setSelDone(true);
     setChrome(false);
   };
@@ -850,12 +884,16 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   });
 
   // ---- Derived display info ----
-  const runningHead = (spine: number) => findChapterLabel(book.toc, spine) ?? book.title;
+  const runningHead = (spine: number) => {
+    const label = findChapterLabel(book.toc, spine, fixed);
+    // A PDF without its own contents lists "Page N": the page number already says that.
+    return !label || (fixed && /^Page \d+$/.test(label)) ? book.title : label;
+  };
   const totalSize = book.spine.reduce((s, x) => s + x.size, 0);
   const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
   const percent = Math.round((doneSize / totalSize) * 100);
   const pagesLeft = cur ? Math.max(0, cur.pages - page - step) : 0;
-  const atEnd = !!cur && loc.spine === book.spine.length - 1 && page + step >= cur.pages;
+  const atEnd = !!cur && (fixedSpread ? viewSpine + 2 >= book.spine.length : loc.spine === book.spine.length - 1 && page + step >= cur.pages);
 
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
@@ -894,7 +932,10 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     pagesAt(pos).forEach((p, i) => {
       if (views.some((v) => posKey(v.pos) === posKey(p))) return;
       const side = !spread ? 'single' : i === 0 ? 'left' : 'right';
-      views.push({ pos: p, role: i === 0 ? role : rightRole, side, blank: p.page >= pages });
+      // Past the end of the chapter (or, in a PDF spread, past the last page): an empty page.
+      const blank = fixedSpread ? !hasSpine(p.spine) : p.page >= pages;
+      if (fixedSpread && !blank && !chapter(p.spine)) return;
+      views.push({ pos: p, role: i === 0 ? role : rightRole, side, blank });
     });
   };
   const curlSpread = spread && settings.turn === 'curl';
@@ -949,7 +990,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
               <PageView
                 key={posKey(pos)}
                 dataKey={posKey(pos)}
-                chapter={chapter(pos.spine)!}
+                chapter={chapter(pos.spine) ?? chapter(pos.spine - 1)!}
                 html={blank ? '' : htmlFor(pos.spine)}
                 bookmarked={!blank && bookmarksOn(pos).length > 0}
                 page={pos.page}
@@ -1013,7 +1054,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           hasNote={!!editing?.note}
           annotate={!viewLang}
           onTranslate={srcLang && !viewLang ? () => {
-            setTranslating(editing?.text ?? textOf(sel.start, sel.end));
+            setTranslating(editing?.text ?? textIn(sel.spine)(sel.start, sel.end));
             clearSel();
           } : undefined}
           onHighlight={highlightSelection}
@@ -1022,15 +1063,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             setHighlightStyle({ color: editing?.color, style: editing?.style === 'underline' ? 'highlight' : 'underline' })
           }
           onNote={() => {
-            setNoteFor({ sel, quote: textOf(sel.start, sel.end), initial: editing?.note ?? '' });
+            setNoteFor({ sel, quote: textIn(sel.spine)(sel.start, sel.end), initial: editing?.note ?? '' });
             clearSel();
           }}
           onCopy={() => {
-            copyText(textOf(sel.start, sel.end));
+            copyText(textIn(sel.spine)(sel.start, sel.end));
             clearSel();
           }}
           onShare={() => {
-            shareQuote(editing?.text ?? textOf(sel.start, sel.end));
+            shareQuote(editing?.text ?? textIn(sel.spine)(sel.start, sel.end));
             clearSel();
           }}
           onDelete={() => {
@@ -1084,7 +1125,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           {!cur
             ? ''
             : fixed
-              ? `Page ${loc.spine + 1} of ${book.spine.length}`
+              ? fixedSpread && hasSpine(viewSpine + 1)
+                ? `Pages ${viewSpine + 1}–${viewSpine + 2} of ${book.spine.length}`
+                : `Page ${viewSpine + 1} of ${book.spine.length}`
               : pagesLeft === 0
                 ? 'Last page in chapter'
                 : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`}
@@ -1141,11 +1184,17 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   );
 }
 
-function findChapterLabel(items: TocItem[], spine: number): string | undefined {
+/**
+ * The contents entry for a chapter. With `nearest` (PDFs, where each page is a "chapter"),
+ * the last entry that starts at or before it: page 8 belongs to a chapter that began on page 5.
+ */
+function findChapterLabel(items: TocItem[], spine: number, nearest = false): string | undefined {
   let best: string | undefined;
+  let bestAt = -1;
   const walk = (list: TocItem[]) => {
     for (const it of list) {
-      if (it.spineIndex === spine && !best) best = it.label;
+      if (it.spineIndex === spine && bestAt !== spine) [best, bestAt] = [it.label, spine];
+      else if (nearest && it.spineIndex != null && it.spineIndex < spine && it.spineIndex > bestAt) [best, bestAt] = [it.label, it.spineIndex];
       walk(it.children);
     }
   };

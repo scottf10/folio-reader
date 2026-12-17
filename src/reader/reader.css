@@ -709,3 +709,8 @@
 .theme-dusk .pdf-img { filter: brightness(.82) sepia(.15); }
 .fixed-layout .running-head { top: 10px; }
 .fixed-layout .page-number { bottom: 8px; }
+/* Two PDF pages meet at the spine, like an open book. */
+.side-left .book-columns .pdf-page { margin-right: 0; }
+.side-right .book-columns .pdf-page { margin-left: 0; }
+.fixed-layout .stage.spread .side-left .page-window { transform: translateX(10px); }
+.fixed-layout .stage.spread .side-right .page-window { transform: translateX(-10px); }

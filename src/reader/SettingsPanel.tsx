@@ -23,7 +23,7 @@ export function SettingsPanel({
 }: {
   settings: ReaderSettings;
   update: (patch: Partial<ReaderSettings>) => void;
-  /** PDFs: the text can't be restyled, so only the theme and page turn apply */
+  /** PDFs: the text can't be restyled, so only the theme, page turn and landscape layout apply */
   fixedLayout?: boolean;
 }) {
   return (
@@ -82,7 +82,7 @@ export function SettingsPanel({
       </>
       )}
       <Segmented label="Page turn" options={TURNS} value={settings.turn} onChange={(v) => update({ turn: v })} />
-      {!fixedLayout && <Segmented
+      <Segmented
         label="Landscape"
         options={[
           { label: 'Two Pages', value: true },
@@ -90,7 +90,7 @@ export function SettingsPanel({
         ]}
         value={settings.spread}
         onChange={(v) => update({ spread: v })}
-      />}
+      />
     </aside>
   );
 }
