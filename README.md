@@ -13,3 +13,7 @@ Built with React, Vite and Capacitor. GitHub Actions builds the browser preview 
 npm install
 npm run dev
 ```
+
+## Sample books
+
+`public/samples/` holds two books from the [IDPF EPUB 3 samples](https://github.com/IDPF/epub3-samples): *Moby-Dick* by Herman Melville and *Children's Literature* by Charles Madison Curry and Erle Elsworth Clippinger, both shared under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
