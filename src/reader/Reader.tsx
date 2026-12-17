@@ -66,6 +66,11 @@ const spreadStart = (s: number) => (s <= 0 ? 0 : s % 2 ? s : s - 1);
 const spreadNext = (s: number) => (s === 0 ? 1 : s + 2);
 const spreadPrev = (s: number) => (s <= 1 ? 0 : s - 2);
 const TAP_ZONE = 0.3;
+/** How far a finger must move sideways before a touch counts as a drag, not a tap (CSS px) */
+const DRAG_SLOP = 24;
+/** A drag shorter and quicker than this turns the page like a tap */
+const QUICK_MS = 500;
+const QUICK_PX = 60;
 
 interface ReaderProps {
   book: Book;
@@ -638,6 +643,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     y: number;
     lastX: number;
     lastT: number;
+    /** When the finger (or button) went down */
+    t0: number;
     vx: number;
     dragging: boolean;
     blocked: boolean;
@@ -715,6 +722,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       y: e.clientY,
       lastX: e.clientX,
       lastT: e.timeStamp,
+      t0: e.timeStamp,
       vx: 0,
       dragging: false,
       blocked: false,
@@ -803,7 +811,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     g.lastT = e.timeStamp;
 
     if (!g.dragging) {
-      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy)) return;
+      // A finger wobbles a little even in a tap: only a clear sideways move starts a drag.
+      const slop = e.pointerType === 'mouse' ? 10 : DRAG_SLOP;
+      if (Math.abs(dx) < slop || Math.abs(dx) < Math.abs(dy)) return;
       if (settings.turn === 'none') {
         g.blocked = true;
         turnPage(dx < 0 ? 'fwd' : 'back');
@@ -851,9 +861,17 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       const P = g.P ?? (t.dir === 'fwd' ? t.corner : { x: -W, y: t.corner.y });
       const progress = t.dir === 'fwd' ? (W - P.x) / (2 * W) : (P.x + W) / (2 * W);
       const flick = t.dir === 'fwd' ? g.vx < -0.4 : g.vx > 0.4;
-      const complete = progress > 0.3 || flick;
+      // A quick, short swipe is a tap that slid: turn the page the same way a tap does,
+      // rather than letting the barely-lifted page fall back.
+      const quick = e.timeStamp - g.t0 < QUICK_MS && Math.abs(e.clientX - g.x) < QUICK_PX;
+      const complete = progress > 0.3 || flick || quick;
       const away = { x: -W, y: t.corner.y };
       const target = (t.dir === 'fwd') === complete ? away : t.corner;
+      if (quick && complete && progress < 0.3) {
+        const slide = settings.turn === 'slide';
+        animate(P, target, slide ? 280 : 620, slide ? 0 : layout.height * 0.22, () => finish(true));
+        return;
+      }
       const ms = 160 + 360 * (Math.hypot(target.x - P.x, target.y - P.y) / (2 * W));
       animate(P, target, ms, 0, () => finish(complete));
       return;
