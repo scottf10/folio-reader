@@ -121,7 +121,8 @@
   position: absolute;
   inset: 0;
   transform-origin: 0 0;
-  visibility: hidden;
+  /* Shown (opacity 1) by the page-turn code only while there's a curl to draw */
+  opacity: 0;
   overflow: hidden;
 }
 /* inherit, so hiding the leaf hides the page printed on it */
