@@ -32,21 +32,46 @@ export function SelectionLayer({ rects, dragging }: { rects: Rect[]; dragging: b
 
 interface MenuProps {
   rects: Rect[];
-  editing: boolean;
-  color?: HighlightColor;
+  /** 'actions' for fresh text, 'palette' for a highlight */
+  mode: 'actions' | 'palette';
+  color: HighlightColor;
   underline: boolean;
   hasNote: boolean;
+  onHighlight: () => void;
   onColor: (c: HighlightColor) => void;
   onUnderline: () => void;
   onNote: () => void;
   onCopy: () => void;
+  onShare: () => void;
   onDelete: () => void;
 }
 
-/** The pop-up over a selection: colours, underline, note, copy, delete. */
+const I = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
+const NoteIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
+    <path d="M5 4h14v11l-5 5H5z" />
+    <path d="M14 20v-5h5M8.5 9h7M8.5 12.5h4" />
+  </svg>
+);
+const ShareIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
+    <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5" />
+    <path d="M8 11H6v9h12v-9h-2" />
+  </svg>
+);
+const TrashIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
+    <path d="M4.5 6.5h15M9.5 6.5V4h5v2.5M6.5 6.5l1 13.5h9l1-13.5M10.5 10.5v6M13.5 10.5v6" />
+  </svg>
+);
+
+/**
+ * The pop-up over a selection. Fresh text gets a row of actions (Highlight, Note, Copy, Share);
+ * a highlight gets the colour palette, underline, note, share and delete.
+ */
 export function SelectionMenu(p: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; below: boolean } | null>(null);
   const top = Math.min(...p.rects.map((r) => r.y));
   const bottom = Math.max(...p.rects.map((r) => r.y + r.h));
   const left = Math.min(...p.rects.map((r) => r.x));
@@ -59,48 +84,71 @@ export function SelectionMenu(p: MenuProps) {
     const pad = 10;
     const cx = (left + right) / 2;
     // Above the selection when there's room (leaving space for the start handle), else below.
-    const above = top - h - 26;
+    const above = top - h - 22;
     setPos({
       left: Math.max(pad, Math.min(cx - w / 2, window.innerWidth - w - pad)),
-      top: above > pad ? above : Math.min(bottom + 30, window.innerHeight - h - pad),
+      top: above > pad ? above : Math.min(bottom + 26, window.innerHeight - h - pad),
+      below: above <= pad,
     });
-  }, [top, bottom, left, right]);
+  }, [top, bottom, left, right, p.mode]);
 
   return (
     <div
       ref={ref}
-      className="sel-menu"
+      className={`sel-menu mode-${p.mode}`}
       role="toolbar"
-      aria-label="Highlight"
-      style={pos ?? { visibility: 'hidden', left: 0, top: 0 }}
+      aria-label={p.mode === 'palette' ? 'Highlight colour' : 'Selection'}
+      style={pos ? { left: pos.left, top: pos.top } : { visibility: 'hidden', left: 0, top: 0 }}
       onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
     >
-      <div className="sel-colors">
-        {HIGHLIGHT_COLORS.map((c) => (
-          <button
-            key={c}
-            className={`dot hl-${c} ${p.color === c && !p.underline && p.editing ? 'on' : ''}`}
-            aria-label={`Highlight ${c}`}
-            onClick={() => p.onColor(c)}
-          />
-        ))}
-        <button
-          className={`dot underline ${p.underline && p.editing ? 'on' : ''}`}
-          aria-label="Underline"
-          onClick={p.onUnderline}
-        >
-          U
-        </button>
-      </div>
-      <div className="sel-actions">
-        <button onClick={p.onNote}>{p.hasNote ? 'Edit Note' : 'Note'}</button>
-        <button onClick={p.onCopy}>Copy</button>
-        {p.editing && (
-          <button className="danger" onClick={p.onDelete}>
-            Remove
+      {p.mode === 'actions' ? (
+        <>
+          <button className="act" onClick={p.onHighlight}>
+            <span className={`mini-dot hl-${p.color}`} />
+            Highlight
           </button>
-        )}
-      </div>
+          <span className="sep" />
+          <button className="act" onClick={p.onNote}>Note</button>
+          <span className="sep" />
+          <button className="act" onClick={p.onCopy}>Copy</button>
+          <span className="sep" />
+          <button className="act" onClick={p.onShare}>Share</button>
+        </>
+      ) : (
+        <>
+          {HIGHLIGHT_COLORS.map((c) => {
+            const on = p.color === c && !p.underline;
+            return (
+              <button
+                key={c}
+                className={`dot hl-${c} ${on ? 'on' : ''}`}
+                aria-label={`${c[0].toUpperCase()}${c.slice(1)}`}
+                aria-pressed={on}
+                onClick={() => p.onColor(c)}
+              />
+            );
+          })}
+          <button
+            className={`dot underline hl-${p.color} ${p.underline ? 'on' : ''}`}
+            aria-label="Underline"
+            aria-pressed={p.underline}
+            onClick={p.onUnderline}
+          >
+            <span>a</span>
+          </button>
+          <span className="sep" />
+          <button className={`icon ${p.hasNote ? 'has' : ''}`} aria-label={p.hasNote ? 'Edit note' : 'Add note'} onClick={p.onNote}>
+            <NoteIcon />
+          </button>
+          <button className="icon" aria-label="Share" onClick={p.onShare}>
+            <ShareIcon />
+          </button>
+          <button className="icon" aria-label="Delete highlight" onClick={p.onDelete}>
+            <TrashIcon />
+          </button>
+        </>
+      )}
     </div>
   );
 }

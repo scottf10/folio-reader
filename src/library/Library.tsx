@@ -17,13 +17,15 @@ import { Cover, forgetCover } from './Cover';
 import { Dialog, MenuItem, NameDialog, Popover } from './ui';
 import { Icon, type IconName } from './icons';
 import { onBack } from '../native';
+import { Notebook, type OpenAt } from './Notebook';
 
 type View =
   | { kind: 'all' }
   | { kind: 'reading' }
   | { kind: 'want' }
   | { kind: 'finished' }
-  | { kind: 'collection'; id: string };
+  | { kind: 'collection'; id: string }
+  | { kind: 'notes' };
 type Sort = 'recent' | 'title' | 'author' | 'progress' | 'added';
 
 const BUILT_IN: { view: View; label: string; icon: IconName }[] = [
@@ -40,7 +42,8 @@ const SORTS: { id: Sort; label: string }[] = [
   { id: 'added', label: 'Date Added' },
 ];
 
-const sameView = (a: View, b: View) => a.kind === b.kind && (a.kind !== 'collection' || a.id === (b as typeof a).id);
+const sameView = (a: View, b: View) =>
+  a.kind === b.kind && (a.kind !== 'collection' || a.id === (b as { id: string }).id);
 const recency = (b: BookRecord) => Math.max(b.lastOpenedAt, b.addedAt);
 const sortTitle = (t: string) => t.replace(/^(the|a|an)\s+/i, '');
 
@@ -61,8 +64,9 @@ type Modal =
   | { type: 'deleteBooks'; ids: string[] }
   | { type: 'pickCollection'; ids: string[] };
 
-export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
+export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) => void }) {
   const books = useLiveQuery(() => db.books.toArray(), []);
+  const highlightCount = useLiveQuery(() => db.annotations.filter((a) => a.kind === 'highlight').count(), [], 0);
   const collections = useLiveQuery(() => db.collections.orderBy('createdAt').toArray(), [], [] as CollectionRecord[]);
 
   const [view, setView] = useState<View>({ kind: 'all' });
@@ -107,7 +111,9 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
       ? true
       : v.kind === 'collection'
         ? b.collections.includes(v.id)
-        : b.status === v.kind;
+        : v.kind === 'notes'
+          ? false
+          : b.status === v.kind;
 
   const shown = useMemo(() => {
     if (!books) return [];
@@ -128,7 +134,9 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
   const viewTitle =
     view.kind === 'collection'
       ? (collections.find((c) => c.id === view.id)?.name ?? '')
-      : BUILT_IN.find((b) => sameView(b.view, view))!.label;
+      : view.kind === 'notes'
+        ? 'Highlights & Notes'
+        : BUILT_IN.find((b) => sameView(b.view, view))!.label;
   const count = (v: View) => books?.filter((b) => inView(b, v)).length ?? 0;
 
   // ---- Import ----
@@ -207,6 +215,14 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
               <span className="nav-count">{count(b.view) || ''}</span>
             </button>
           ))}
+          <button
+            className={`nav-item ${view.kind === 'notes' ? 'active' : ''}`}
+            onClick={() => setView({ kind: 'notes' })}
+          >
+            <span className="nav-icon"><Icon name="highlight" /></span>
+            <span className="nav-name">Highlights &amp; Notes</span>
+            <span className="nav-count">{highlightCount || ''}</span>
+          </button>
           <p className="nav-label collections-label">
             My Collections
             <button className="icon-btn" aria-label="New collection" onClick={() => setModal({ type: 'newCollection' })}>
@@ -240,112 +256,121 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
         </nav>
       </aside>
 
+      {view.kind === 'notes' ? (
+        <main className="content">
+          <header className="toolbar">
+            <h1>Highlights &amp; Notes</h1>
+          </header>
+          <Notebook books={books ?? []} onOpenAt={(id, at) => onOpen(id, at)} onToast={setToast} />
+        </main>
+      ) : (
       <main className="content">
-        <header className="toolbar">
-          <h1>{viewTitle}</h1>
-          {view.kind === 'collection' && (
+          <header className="toolbar">
+            <h1>{viewTitle}</h1>
+            {view.kind === 'collection' && (
+              <button
+                className="icon-btn big"
+                aria-label="Collection options"
+                onClick={(e) => {
+                  const c = collections.find((x) => x.id === view.id)!;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMenu({ type: 'collection', collection: c, at: { x: r.left, y: r.bottom + 4 } });
+                }}
+              >
+                ⋯
+              </button>
+            )}
+            <div className="toolbar-spacer" />
+            {!selected ? (
+              <>
+                <button className="btn ghost" onClick={() => setSelected(new Set())} disabled={!shown.length}>
+                  Select
+                </button>
+                <button className="primary" onClick={() => fileRef.current?.click()}>
+                  + Add Books
+                </button>
+              </>
+            ) : (
+              <button className="primary" onClick={() => setSelected(null)}>
+                Done
+              </button>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".epub,application/epub+zip"
+              multiple
+              hidden
+              onChange={(e) => {
+                importFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </header>
+  
+          <div className="filters">
+            <div className="search">
+              <Icon name="search" size={17} />
+              <input
+                type="search"
+                placeholder="Search titles and authors"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
             <button
-              className="icon-btn big"
-              aria-label="Collection options"
+              className="btn ghost"
               onClick={(e) => {
-                const c = collections.find((x) => x.id === view.id)!;
                 const r = e.currentTarget.getBoundingClientRect();
-                setMenu({ type: 'collection', collection: c, at: { x: r.left, y: r.bottom + 4 } });
+                setMenu({ type: 'sort', at: { x: r.left, y: r.bottom + 4 } });
               }}
             >
-              ⋯
+              Sort: {SORTS.find((s) => s.id === sort)!.label} ▾
             </button>
-          )}
-          <div className="toolbar-spacer" />
-          {!selected ? (
-            <>
-              <button className="btn ghost" onClick={() => setSelected(new Set())} disabled={!shown.length}>
-                Select
+            <div className="seg small" role="group" aria-label="Layout">
+              <button className={layout === 'grid' ? 'on' : ''} onClick={() => setLayout('grid')} aria-label="Grid">
+                <Icon name="grid" size={16} />
               </button>
-              <button className="primary" onClick={() => fileRef.current?.click()}>
-                + Add Books
+              <button className={layout === 'list' ? 'on' : ''} onClick={() => setLayout('list')} aria-label="List">
+                <Icon name="list" size={16} />
               </button>
-            </>
-          ) : (
-            <button className="primary" onClick={() => setSelected(null)}>
-              Done
-            </button>
-          )}
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".epub,application/epub+zip"
-            multiple
-            hidden
-            onChange={(e) => {
-              importFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
-        </header>
-
-        <div className="filters">
-          <div className="search">
-            <Icon name="search" size={17} />
-            <input
-              type="search"
-              placeholder="Search titles and authors"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <button
-            className="btn ghost"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setMenu({ type: 'sort', at: { x: r.left, y: r.bottom + 4 } });
-            }}
-          >
-            Sort: {SORTS.find((s) => s.id === sort)!.label} ▾
-          </button>
-          <div className="seg small" role="group" aria-label="Layout">
-            <button className={layout === 'grid' ? 'on' : ''} onClick={() => setLayout('grid')} aria-label="Grid">
-              <Icon name="grid" size={16} />
-            </button>
-            <button className={layout === 'list' ? 'on' : ''} onClick={() => setLayout('list')} aria-label="List">
-              <Icon name="list" size={16} />
-            </button>
-          </div>
-        </div>
-
-        {continueBook && continueBook.progress > 0 && !selected && (
-          <section className="continue" onClick={() => onOpen(continueBook.id)}>
-            <Cover book={continueBook} />
-            <div className="continue-info">
-              <div className="continue-label">Continue Reading</div>
-              <div className="continue-title">{continueBook.title}</div>
-              <div className="continue-author">{continueBook.author}</div>
-              <div className="bar">
-                <div style={{ width: `${Math.round(continueBook.progress * 100)}%` }} />
-              </div>
-              <div className="continue-pct">{Math.round(continueBook.progress * 100)}% read</div>
             </div>
-          </section>
-        )}
-
-        {books === undefined ? null : shown.length === 0 ? (
-          <EmptyState view={view} query={query} onAdd={() => fileRef.current?.click()} />
-        ) : (
-          <section className={layout === 'grid' ? 'grid' : 'list'}>
-            {shown.map((b) => (
-              <BookItem
-                key={b.id}
-                book={b}
-                layout={layout}
-                selecting={!!selected}
-                selected={!!selected?.has(b.id)}
-                onTap={() => onBookTap(b)}
-                onMenu={(x, y) => openBookMenu(b, x, y)}
-              />
-            ))}
-          </section>
-        )}
-      </main>
+          </div>
+  
+          {continueBook && continueBook.progress > 0 && !selected && (
+            <section className="continue" onClick={() => onOpen(continueBook.id)}>
+              <Cover book={continueBook} />
+              <div className="continue-info">
+                <div className="continue-label">Continue Reading</div>
+                <div className="continue-title">{continueBook.title}</div>
+                <div className="continue-author">{continueBook.author}</div>
+                <div className="bar">
+                  <div style={{ width: `${Math.round(continueBook.progress * 100)}%` }} />
+                </div>
+                <div className="continue-pct">{Math.round(continueBook.progress * 100)}% read</div>
+              </div>
+            </section>
+          )}
+  
+          {books === undefined ? null : shown.length === 0 ? (
+            <EmptyState view={view} query={query} onAdd={() => fileRef.current?.click()} />
+          ) : (
+            <section className={layout === 'grid' ? 'grid' : 'list'}>
+              {shown.map((b) => (
+                <BookItem
+                  key={b.id}
+                  book={b}
+                  layout={layout}
+                  selecting={!!selected}
+                  selected={!!selected?.has(b.id)}
+                  onTap={() => onBookTap(b)}
+                  onMenu={(x, y) => openBookMenu(b, x, y)}
+                />
+              ))}
+            </section>
+          )}
+        </main>
+      )}
 
       {selected && (
         <div className="select-bar">
@@ -685,6 +710,7 @@ function EmptyState({ view, query, onAdd }: { view: View; query: string; onAdd: 
         want: { h: 'No books saved for later', p: 'Use a book’s ⋯ menu and choose Want to Read.' },
         finished: { h: 'No finished books yet', p: 'Books are marked finished when you reach the last page, or from the ⋯ menu.' },
         collection: { h: 'This collection is empty', p: 'Use a book’s ⋯ menu and choose Add to Collection, or add new books while you’re here.' },
+        notes: { h: '', p: '' },
       }[view.kind];
   return (
     <section className="empty">

@@ -93,6 +93,15 @@ export interface Decoration {
 }
 
 /** Wrap each decoration's text in <mark> elements. Returns new HTML. */
+const INLINE = new Set(['A', 'ABBR', 'B', 'CITE', 'CODE', 'EM', 'FONT', 'I', 'MARK', 'Q', 'S', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'U']);
+const isInline = (n: Node | null) => !!n && (n.nodeType === Node.TEXT_NODE || INLINE.has((n as Element).tagName?.toUpperCase()));
+/** Whitespace inside running text (e.g. between two spans), as opposed to between paragraphs. */
+function betweenInline(t: Text) {
+  const parent = t.parentElement;
+  if (parent && INLINE.has(parent.tagName.toUpperCase())) return true;
+  return isInline(t.previousSibling) && isInline(t.nextSibling);
+}
+
 export function decorate(html: string, decorations: Decoration[]): string {
   if (!decorations.length) return html;
   const tpl = document.createElement('template');
@@ -110,7 +119,7 @@ export function decorate(html: string, decorations: Decoration[]): string {
       const to = Math.min(node.data.length, d.end - ns);
       if (from > 0) target = target.splitText(from);
       if (to - from < target.data.length) target.splitText(to - from);
-      if (!target.data.trim()) continue; // leave whitespace between blocks alone
+      if (!target.data.trim() && !betweenInline(target)) continue; // leave whitespace between blocks alone
       const mark = document.createElement('mark');
       mark.className = d.className;
       mark.dataset.id = d.id;

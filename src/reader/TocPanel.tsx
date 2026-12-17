@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Book, TocItem } from '../epub/parse';
-import type { AnnotationRecord } from '../library/db';
+import { type AnnotationRecord } from '../library/db';
+import { ColorFilter, matchesFilter, type HighlightFilter } from '../library/ColorFilter';
 
 type Tab = 'contents' | 'highlights' | 'bookmarks';
 
@@ -23,13 +24,15 @@ const fmtDate = (t: number) => new Date(t).toLocaleDateString(undefined, { month
 export function TocPanel(props: Props) {
   const { book, current, annotations, chapterLabel } = props;
   const [tab, setTab] = useState<Tab>(props.initialTab ?? 'contents');
+  const [filter, setFilter] = useState<HighlightFilter>('all');
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (tab === 'contents') listRef.current?.querySelector('.toc-item.current')?.scrollIntoView({ block: 'center' });
   }, [tab]);
 
   const ordered = [...annotations].sort((a, b) => a.spine - b.spine || a.start - b.start);
-  const highlights = ordered.filter((a) => a.kind === 'highlight');
+  const allHighlights = ordered.filter((a) => a.kind === 'highlight');
+  const highlights = allHighlights.filter((a) => matchesFilter(a, filter));
   const bookmarks = ordered.filter((a) => a.kind === 'bookmark');
 
   // The current chapter is the last entry whose spine index is at or before the reading position.
@@ -67,7 +70,7 @@ export function TocPanel(props: Props) {
         {(
           [
             ['contents', 'Contents'],
-            ['highlights', `Highlights${highlights.length ? ` ${highlights.length}` : ''}`],
+            ['highlights', `Highlights${allHighlights.length ? ` ${allHighlights.length}` : ''}`],
             ['bookmarks', `Bookmarks${bookmarks.length ? ` ${bookmarks.length}` : ''}`],
           ] as [Tab, string][]
         ).map(([id, label]) => (
@@ -77,6 +80,9 @@ export function TocPanel(props: Props) {
         ))}
       </div>
 
+      {tab === 'highlights' && allHighlights.length > 0 && (
+        <ColorFilter value={filter} onChange={setFilter} items={allHighlights} />
+      )}
       <div className="toc-list" ref={listRef}>
         {tab === 'contents' &&
           flat.map(({ item, depth }, i) => (
@@ -127,10 +133,15 @@ export function TocPanel(props: Props) {
                 ))}
               </section>
             ))
+          ) : allHighlights.length ? (
+            <div className="anno-empty">
+              <strong>None in this colour</strong>
+              Choose another colour above, or All.
+            </div>
           ) : (
             <div className="anno-empty">
               <strong>No highlights yet</strong>
-              Press and hold a word to select it, drag to extend, then pick a colour.
+              Press and hold a word (or drag across text with a mouse), then choose Highlight.
             </div>
           ))}
 

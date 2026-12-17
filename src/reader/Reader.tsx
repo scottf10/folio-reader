@@ -14,7 +14,7 @@ import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLa
 import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
-import { onBack, setBarsForBackground, setImmersive } from '../native';
+import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
 import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
@@ -166,7 +166,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
+    const t = setTimeout(() => setToast(null), toast.startsWith('Tip') ? 6000 : 2600);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -255,6 +255,20 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
   useEffect(clearSel, [loc]);
 
+  // First book opened: a one-time tip on how to highlight.
+  useEffect(() => {
+    if (localStorage.getItem('folio.tip.highlight')) return;
+    const t = setTimeout(() => {
+      localStorage.setItem('folio.tip.highlight', '1');
+      setToast(
+        matchMedia('(pointer: fine)').matches
+          ? 'Tip: drag across text (or double-click a word) to highlight it'
+          : 'Tip: press and hold a word to highlight it',
+      );
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
+
   // Android: full-screen while reading; status bar back with the toolbars.
   useEffect(() => setImmersive(!chrome && panel === 'none' && !noteFor), [chrome, panel, noteFor]);
   useEffect(() => setBarsForBackground(['dusk', 'night', 'black'].includes(settings.theme)), [settings.theme]);
@@ -302,12 +316,33 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   const lastColor = () => (localStorage.getItem('folio.hlColor') as HighlightColor) || 'yellow';
   const editing = sel?.editId ? annotations.find((a) => a.id === sel.editId) : undefined;
-  const applyHighlight = async (fields: { color?: HighlightColor; style: 'highlight' | 'underline' }) => {
+  const chapterLabel = (spine: number) => findChapterLabel(book.toc, spine) ?? `Section ${spine + 1}`;
+  /** Highlight the selection in the last-used colour and switch the menu to the palette. */
+  const highlightSelection = async () => {
+    if (!sel) return;
+    const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, {
+      color: lastColor(),
+      style: 'highlight',
+      chapter: chapterLabel(sel.spine),
+    });
+    setSel((s) => s && { ...s, editId: id });
+  };
+  const setHighlightStyle = async (fields: { color?: HighlightColor; style: 'highlight' | 'underline' }) => {
     if (!sel) return;
     if (fields.color) localStorage.setItem('folio.hlColor', fields.color);
-    if (editing) await updateAnnotation(editing.id, fields);
-    else await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, { color: fields.color ?? lastColor(), style: fields.style });
-    clearSel();
+    if (sel.editId) await updateAnnotation(sel.editId, fields);
+    else {
+      const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textOf, {
+        color: fields.color ?? lastColor(),
+        style: fields.style,
+        chapter: chapterLabel(sel.spine),
+      });
+      setSel((s) => s && { ...s, editId: id });
+    }
+  };
+  const shareQuote = async (quote: string) => {
+    const text = `“${quote.trim()}”\n\n— ${book.author ? `${book.author}, ` : ''}${book.title}`;
+    if (!(await shareText(text, book.title))) copyText(text, 'Copied (this browser can’t share)');
   };
   const copyText = async (text: string, done = 'Copied') => {
     try {
@@ -328,9 +363,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     if (!n) return;
     const id = n.annotation?.id ?? n.sel?.editId;
     if (id) await updateAnnotation(id, { note: note || undefined });
-    else if (n.sel && note) await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textOf, { color: lastColor(), note });
+    else if (n.sel && note)
+      await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textOf, {
+        color: lastColor(),
+        note,
+        chapter: chapterLabel(n.sel.spine),
+      });
   };
-  const chapterLabel = (spine: number) => findChapterLabel(book.toc, spine) ?? `Section ${spine + 1}`;
   const markdown = () => annotationsMarkdown(book.title, book.author, annotations, chapterLabel);
 
   // ---- Page turning ----
@@ -487,7 +526,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     target: EventTarget | null;
     P: Pt | null;
     /** What this gesture is doing */
-    mode: 'turn' | 'select' | 'handle-start' | 'handle-end' | 'dismiss';
+    mode: 'turn' | 'select' | 'handle-start' | 'handle-end' | 'dismiss' | 'mouse';
+    /** Mouse press that began over text, near the page's outer edge */
+    edge?: boolean;
     /** Long-press timer */
     lp?: ReturnType<typeof setTimeout>;
     /** Word first selected by the long press, and the chapter text */
@@ -521,7 +562,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   const startSelection = () => {
     const g = gesture.current;
-    if (!g || g.dragging || g.mode !== 'turn' || turnRef.current) return;
+    if (!g || g.dragging || (g.mode !== 'turn' && g.mode !== 'mouse') || turnRef.current) return;
     const root = currentRoot();
     const off = caretOffset(g.x, g.y);
     if (!root || off == null) return;
@@ -571,7 +612,32 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       g.mode = 'dismiss';
       return;
     }
+    // Mouse: dragging over text selects it, as on any web page. Dragging from near the
+    // page's outer edge (or from the margins) still curls the page.
+    if (e.pointerType === 'mouse') {
+      const r = stageRef.current?.getBoundingClientRect();
+      g.edge = !r || e.clientX < r.left + mouseEdge(r.width) || e.clientX > r.right - mouseEdge(r.width);
+      if (!g.edge) g.mode = 'mouse';
+      return;
+    }
     if (!turnRef.current) g.lp = setTimeout(startSelection, 450);
+  };
+
+  /** Width of the strip along each outer edge where a mouse grabs the page to turn it. */
+  const mouseEdge = (stageW: number) => Math.min(90, stageW * 0.12);
+
+  /** Double-click selects a word. */
+  const onDoubleClick = (e: React.MouseEvent) => {
+    if (sel || turnRef.current || panel !== 'none') return;
+    const root = currentRoot();
+    const off = caretOffset(e.clientX, e.clientY);
+    if (!root || off == null) return;
+    const text = fullText(indexText(root));
+    const [a, b] = wordAt(text, off);
+    if (b <= a || !text.slice(a, b).trim()) return;
+    setSel({ spine: loc.spine, start: a, end: b });
+    setSelDone(true);
+    setChrome(false);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -597,6 +663,12 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       return;
     }
     if (g.mode === 'dismiss') return;
+    if (g.mode === 'mouse') {
+      if (Math.hypot(dx, dy) < 5) return;
+      startSelection();
+      if (g.mode === 'mouse') g.mode = 'turn'; // pressed on blank space: drag turns the page
+      else return;
+    }
     if (g.lp && Math.hypot(dx, dy) > 8) {
       clearTimeout(g.lp);
       g.lp = undefined;
@@ -681,8 +753,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     }
     const vw = viewportRef.current!.clientWidth;
     const x = e.clientX - viewportRef.current!.getBoundingClientRect().left;
-    if (x > vw * (1 - TAP_ZONE)) turnPage('fwd');
-    else if (x < vw * TAP_ZONE) turnPage('back');
+    const zone = e.pointerType === 'mouse' ? Math.min(vw * TAP_ZONE, 140) : vw * TAP_ZONE;
+    if (x > vw - zone) turnPage('fwd');
+    else if (x < zone) turnPage('back');
     else setChrome((c) => !c);
   };
 
@@ -800,6 +873,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onDoubleClick={onDoubleClick}
       >
         {layout && (
           <div
@@ -853,18 +927,21 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             {!cur && <div className="loading">Opening…</div>}
           </div>
         )}
-        {sel && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
+        {sel && !sel.editId && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
       </div>
 
       {sel && selDone && selRects.length > 0 && (
         <SelectionMenu
           rects={selRects}
-          editing={!!editing}
-          color={editing?.color}
+          mode={sel.editId ? 'palette' : 'actions'}
+          color={editing?.color ?? lastColor()}
           underline={editing?.style === 'underline'}
           hasNote={!!editing?.note}
-          onColor={(color) => applyHighlight({ color, style: 'highlight' })}
-          onUnderline={() => applyHighlight({ color: editing?.color, style: 'underline' })}
+          onHighlight={highlightSelection}
+          onColor={(color) => setHighlightStyle({ color, style: 'highlight' })}
+          onUnderline={() =>
+            setHighlightStyle({ color: editing?.color, style: editing?.style === 'underline' ? 'highlight' : 'underline' })
+          }
           onNote={() => {
             setNoteFor({ sel, quote: textOf(sel.start, sel.end), initial: editing?.note ?? '' });
             clearSel();
@@ -873,8 +950,12 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             copyText(textOf(sel.start, sel.end));
             clearSel();
           }}
+          onShare={() => {
+            shareQuote(editing?.text ?? textOf(sel.start, sel.end));
+            clearSel();
+          }}
           onDelete={() => {
-            if (editing) deleteAnnotation(editing.id);
+            if (sel.editId) deleteAnnotation(sel.editId);
             clearSel();
           }}
         />

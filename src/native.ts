@@ -79,3 +79,22 @@ export async function listenForOpenedFiles(handler: (file: Blob, name: string) =
   handle((await App.getLaunchUrl())?.url);
   return () => sub.remove();
 }
+
+/** Share a short piece of text through Android's share sheet or the browser's. False if neither exists. */
+export async function shareText(text: string, title?: string): Promise<boolean> {
+  try {
+    if (isNative) {
+      const { Share } = await import('@capacitor/share');
+      await Share.share({ text, title, dialogTitle: title });
+      return true;
+    }
+    if (navigator.share) {
+      await navigator.share({ text, title });
+      return true;
+    }
+  } catch (e) {
+    // Closing the share sheet without choosing counts as handled.
+    if (e instanceof Error && /cancel|abort/i.test(e.name + e.message)) return true;
+  }
+  return false;
+}

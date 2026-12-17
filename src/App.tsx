@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { openEpub, type Book } from './epub/parse';
 import Library from './library/Library';
+import type { OpenAt } from './library/Notebook';
 import { db, importEpub, loadBookFile, saveProgress, seedSamples, type BookRecord } from './library/db';
 import { installBackButton, listenForOpenedFiles, setBarsForBackground, setImmersive } from './native';
 import Reader from './reader/Reader';
@@ -8,6 +9,8 @@ import Reader from './reader/Reader';
 interface OpenBook {
   record: BookRecord;
   book: Book;
+  /** Where to open instead of the saved position (from the Highlights page) */
+  at?: OpenAt;
 }
 
 export default function App() {
@@ -43,7 +46,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, [closeReader]);
 
-  const openBook = useCallback(async (id: string) => {
+  const openBook = useCallback(async (id: string, at?: OpenAt) => {
     setError(null);
     try {
       const [record, blob] = await Promise.all([db.books.get(id), loadBookFile(id)]);
@@ -51,7 +54,7 @@ export default function App() {
       const book = await openEpub(blob);
       await db.books.update(id, { lastOpenedAt: Date.now() });
       openRef.current?.book.close(); // switching books (e.g. "Open with" while reading)
-      setOpen({ record, book });
+      setOpen({ record, book, at });
       if (history.state?.folioReader) history.replaceState({ folioReader: id }, '');
       else history.pushState({ folioReader: id }, '');
     } catch (e) {
@@ -80,7 +83,7 @@ export default function App() {
         key={open.record.id}
         book={open.book}
         bookId={open.record.id}
-        initialLoc={open.record.loc}
+        initialLoc={open.at ? { spine: open.at.spine, frac: 0, offset: open.at.offset } : open.record.loc}
         onProgress={(loc, progress, atEnd) => saveProgress(open.record.id, loc, progress, atEnd)}
         onClose={() => closeReader()}
       />

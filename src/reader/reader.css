@@ -374,43 +374,61 @@
   position: fixed;
   z-index: 15;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 16px;
-  background: #2b2825;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(38, 35, 32, .96);
   color: #f4efe8;
-  box-shadow: 0 10px 36px rgba(0, 0, 0, .35);
-  font-family: system-ui, Roboto, sans-serif;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .32), 0 0 0 .5px rgba(255, 255, 255, .08) inset;
+  font-family: system-ui, -apple-system, Roboto, sans-serif;
   animation: pop .14s ease;
   user-select: none;
+  -webkit-user-select: none;
 }
-.sel-colors { display: flex; gap: 10px; justify-content: center; }
-.sel-colors .dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, .22);
-  background: var(--hl-solid);
-  padding: 0;
-  font: 700 14px/1 Georgia, serif;
-  color: #f4efe8;
-}
-.sel-colors .dot.underline { background: none; text-decoration: underline; text-decoration-thickness: 2px; }
-.sel-colors .dot.on { border-color: #fff; box-shadow: 0 0 0 2px #2b2825, 0 0 0 4px #fff; }
-.sel-actions { display: flex; border-top: 1px solid rgba(255, 255, 255, .12); padding-top: 6px; }
-.sel-actions button {
-  flex: 1;
-  background: none;
-  border: 0;
-  color: inherit;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 14px;
+.sel-menu button { background: none; border: 0; color: inherit; padding: 0; }
+.sel-menu .sep { width: 1px; align-self: stretch; margin: 6px 2px; background: rgba(255, 255, 255, .16); }
+.sel-menu .act {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 13px;
+  border-radius: 9px;
+  font-size: 15px;
   white-space: nowrap;
 }
-.sel-actions button:hover { background: rgba(255, 255, 255, .1); }
-.sel-actions button.danger { color: #ff8a7a; }
+.sel-menu .act:hover, .sel-menu .icon:hover { background: rgba(255, 255, 255, .1); }
+.mini-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--hl-solid); }
+.sel-menu .dot {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  margin: 4px;
+  border-radius: 50%;
+  background: var(--hl-solid);
+  transition: transform .12s ease;
+}
+.sel-menu .dot:hover { transform: scale(1.08); }
+.sel-menu .dot.on { box-shadow: 0 0 0 2.5px rgba(38, 35, 32, 1), 0 0 0 4.5px #fff; }
+.sel-menu .dot.underline {
+  background: #f4efe8;
+  color: #1d1b19;
+  font: 600 19px/1 Georgia, 'Times New Roman', serif;
+}
+.sel-menu .dot.underline span {
+  display: inline-block;
+  padding: 0 2px 1px;
+  margin-top: -4px;
+  border-bottom: 3px solid var(--hl-solid);
+}
+.sel-menu .icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 38px;
+  border-radius: 9px;
+}
+.sel-menu .icon.has { color: #ffd257; }
 
 /* ---------- Note editor ---------- */
 .note-scrim {
@@ -603,3 +621,8 @@
 /* The leaf's back is the next left-hand page; pre-mirror it so the fold's reflection reads normally */
 .flap .mirror { transform: scaleX(-1); }
 .flap.printed .flap-shade { opacity: .6; }
+
+/* Mouse: an I-beam over the text, where dragging selects. */
+@media (pointer: fine) {
+  .reader-viewport .book-columns { cursor: text; }
+}

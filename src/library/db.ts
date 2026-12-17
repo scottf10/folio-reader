@@ -26,6 +26,8 @@ export interface AnnotationRecord {
   color?: HighlightColor;
   style?: 'highlight' | 'underline';
   note?: string;
+  /** Chapter title when the highlight was made, for lists outside the book */
+  chapter?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -237,7 +239,7 @@ export async function addHighlight(
   start: number,
   end: number,
   textOf: (start: number, end: number) => string,
-  fields: Partial<Pick<AnnotationRecord, 'color' | 'style' | 'note'>>,
+  fields: Partial<Pick<AnnotationRecord, 'color' | 'style' | 'note' | 'chapter'>>,
 ): Promise<string> {
   return db.transaction('rw', db.annotations, async () => {
     const overlapping = (await db.annotations.where({ bookId, spine }).toArray()).filter(
@@ -260,6 +262,7 @@ export async function addHighlight(
       color: fields.color ?? overlapping[0]?.color ?? 'yellow',
       style: fields.style ?? overlapping[0]?.style ?? 'highlight',
       note: notes.length ? [...new Set(notes)].join('\n\n') : undefined,
+      chapter: fields.chapter ?? overlapping[0]?.chapter,
       createdAt: Math.min(now, ...overlapping.map((a) => a.createdAt)),
       updatedAt: now,
     });
