@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { openEpub, type Book } from './epub/parse';
 import Library from './library/Library';
-import { db, loadBookFile, saveProgress, seedSamples, type BookRecord } from './library/db';
+import { db, importEpub, loadBookFile, saveProgress, seedSamples, type BookRecord } from './library/db';
+import { installBackButton, listenForOpenedFiles, setBarsForBackground, setImmersive } from './native';
 import Reader from './reader/Reader';
 
 interface OpenBook {
@@ -11,24 +12,67 @@ interface OpenBook {
 
 export default function App() {
   const [open, setOpen] = useState<OpenBook | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     seedSamples();
+    installBackButton();
   }, []);
 
-  const openBook = async (id: string) => {
+  // System bars follow the library's light/dark look when no book is open.
+  useEffect(() => {
+    if (open) return;
+    setImmersive(false);
+    setBarsForBackground(window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }, [open]);
+
+  // Closing the reader. Opening a book adds a browser-history entry, so the browser's
+  // Back button returns to the library too; closing from the UI removes that entry.
+  const closeReader = useCallback((fromHistory = false) => {
+    const o = openRef.current;
+    if (!o) return;
+    o.book.close();
+    setOpen(null);
+    if (!fromHistory && history.state?.folioReader) history.back();
+  }, []);
+  useEffect(() => {
+    const onPop = () => openRef.current && closeReader(true);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [closeReader]);
+
+  const openBook = useCallback(async (id: string) => {
     setError(null);
     try {
       const [record, blob] = await Promise.all([db.books.get(id), loadBookFile(id)]);
       if (!record || !blob) throw new Error('This book’s file is missing. Try adding it again.');
       const book = await openEpub(blob);
       await db.books.update(id, { lastOpenedAt: Date.now() });
+      openRef.current?.book.close(); // switching books (e.g. "Open with" while reading)
       setOpen({ record, book });
+      if (history.state?.folioReader) history.replaceState({ folioReader: id }, '');
+      else history.pushState({ folioReader: id }, '');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  };
+  }, []);
+
+  // "Open with Folio" from a file manager or another app: add the book, then open it.
+  useEffect(() => {
+    let stop = () => {};
+    let cancelled = false;
+    listenForOpenedFiles(async (file, name) => {
+      const r = await importEpub(file, name);
+      if (r.ok) openBook(r.id);
+      else setError(`Couldn’t open ${r.name}: ${r.error}`);
+    }).then((off) => (cancelled ? off() : (stop = off)));
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [openBook]);
 
   if (open) {
     return (
@@ -38,10 +82,7 @@ export default function App() {
         bookId={open.record.id}
         initialLoc={open.record.loc}
         onProgress={(loc, progress, atEnd) => saveProgress(open.record.id, loc, progress, atEnd)}
-        onClose={() => {
-          open.book.close();
-          setOpen(null);
-        }}
+        onClose={() => closeReader()}
       />
     );
   }

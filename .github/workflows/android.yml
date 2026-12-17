@@ -29,8 +29,8 @@ jobs:
       - run: npx cap sync android
       - name: Build APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk folio.apk
+        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+      - run: cp android/app/build/outputs/apk/release/app-release.apk folio.apk
       - uses: actions/upload-artifact@v7
         with:
           name: folio-apk

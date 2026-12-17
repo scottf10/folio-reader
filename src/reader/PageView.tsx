@@ -10,13 +10,21 @@ interface Props {
   runningHead: string;
   bookmarked: boolean;
   role: 'current' | 'upper' | 'under' | 'hidden';
+  /** Position in a two-page spread */
+  side: 'single' | 'left' | 'right';
+  /** Empty right-hand page at the end of a chapter */
+  blank: boolean;
   dataKey: string;
 }
 
 /** One page: the chapter's columns, shifted so only column `page` shows. */
-function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, role, dataKey }: Props) {
+function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, role, side, blank, dataKey }: Props) {
   return (
-    <div className={`page-view role-${role}`} data-key={dataKey} aria-hidden={role === 'hidden' || role === 'under'}>
+    <div
+      className={`page-view role-${role} side-${side} ${blank ? 'blank' : ''}`}
+      data-key={dataKey}
+      aria-hidden={role === 'hidden' || role === 'under'}
+    >
       <div className="running-head">{runningHead}</div>
       {bookmarked && <div className="ribbon" aria-label="Bookmarked page" />}
       <div
@@ -29,9 +37,11 @@ function PageViewImpl({ chapter, html, page, layout, runningHead, bookmarked, ro
           dangerouslySetInnerHTML={{ __html: html }}
         />
       </div>
-      <div className="page-number">
-        {page + 1} of {chapter.pages}
-      </div>
+      {!blank && (
+        <div className="page-number">
+          {page + 1} of {chapter.pages}
+        </div>
+      )}
     </div>
   );
 }

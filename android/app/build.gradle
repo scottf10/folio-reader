@@ -36,8 +36,10 @@ android {
         debug {
             signingConfig signingConfigs.debug
         }
+        // Release: not debuggable, signed with the same key so it installs over earlier builds.
         release {
-            minifyEnabled true
+            signingConfig signingConfigs.debug
+            minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

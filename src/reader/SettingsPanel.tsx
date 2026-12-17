@@ -75,6 +75,15 @@ export function SettingsPanel({
         onChange={(v) => update({ justify: v })}
       />
       <Segmented label="Page turn" options={TURNS} value={settings.turn} onChange={(v) => update({ turn: v })} />
+      <Segmented
+        label="Landscape"
+        options={[
+          { label: 'Two Pages', value: true },
+          { label: 'One Page', value: false },
+        ]}
+        value={settings.spread}
+        onChange={(v) => update({ spread: v })}
+      />
     </aside>
   );
 }

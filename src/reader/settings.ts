@@ -15,6 +15,8 @@ export interface ReaderSettings {
   margin: number;
   justify: boolean;
   turn: TurnStyle;
+  /** Two pages side by side in landscape */
+  spread: boolean;
 }
 
 export const THEMES: Record<ThemeId, { label: string; bg: string; ink: string; muted: string; chrome: string }> = {
@@ -41,6 +43,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   margin: 44,
   justify: true,
   turn: 'curl',
+  spread: true,
 };
 
 const KEY = 'folio.reader.settings';

@@ -172,8 +172,8 @@
 .reader-bar.shown { opacity: 1; transform: none; pointer-events: auto; }
 .reader-bar.top {
   top: 0;
-  height: calc(52px + env(safe-area-inset-top));
-  padding-top: env(safe-area-inset-top);
+  height: calc(52px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
   transform: translateY(-100%);
   border-bottom: 1px solid color-mix(in srgb, var(--book-ink) 10%, transparent);
 }
@@ -183,8 +183,8 @@
   align-items: stretch;
   justify-content: center;
   gap: 8px;
-  height: calc(60px + env(safe-area-inset-bottom));
-  padding: 0 24px env(safe-area-inset-bottom);
+  height: calc(60px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  padding: 0 24px var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   transform: translateY(100%);
   border-top: 1px solid color-mix(in srgb, var(--book-ink) 10%, transparent);
 }
@@ -234,7 +234,7 @@
   display: flex;
   flex-direction: column;
   animation: slide-in .22s ease;
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
 }
 @keyframes slide-in { from { transform: translateX(-100%); } }
 .sheet-head { display: flex; gap: 14px; align-items: center; padding: 18px 20px; border-bottom: 1px solid color-mix(in srgb, var(--book-ink) 10%, transparent); }
@@ -257,7 +257,7 @@
 .toc-item:disabled { opacity: .5; }
 
 .sheet.settings {
-  top: calc(58px + env(safe-area-inset-top));
+  top: calc(58px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
   right: 12px;
   width: min(340px, calc(100vw - 24px));
   max-height: calc(100vh - 80px);
@@ -545,7 +545,7 @@
 .sheet-foot {
   display: flex;
   gap: 8px;
-  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  padding: 12px 14px calc(12px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   border-top: 1px solid color-mix(in srgb, var(--book-ink) 10%, transparent);
 }
 .foot-btn {
@@ -561,7 +561,7 @@
 .reader-toast {
   position: absolute;
   left: 50%;
-  bottom: calc(80px + env(safe-area-inset-bottom));
+  bottom: calc(80px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   transform: translateX(-50%);
   z-index: 40;
   background: #2b2825;
@@ -573,3 +573,33 @@
   animation: fade .2s ease;
   pointer-events: none;
 }
+
+/* ---------- Two-page spread ---------- */
+.page-view.side-left { right: auto; width: 50%; }
+.page-view.side-right { left: 50%; width: 50%; }
+.stage.spread { box-shadow: 0 2px 18px rgba(0, 0, 0, .18); }
+/* Shadow where the pages meet the spine */
+.gutter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 36px);
+  width: 72px;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(to right,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, .035) 30%,
+    rgba(0, 0, 0, .13) 49%,
+    rgba(0, 0, 0, .16) 50%,
+    rgba(0, 0, 0, .1) 52%,
+    rgba(0, 0, 0, .03) 70%,
+    rgba(0, 0, 0, 0) 100%);
+}
+.theme-dusk .gutter, .theme-night .gutter, .theme-black .gutter { opacity: .7; }
+/* The turning leaf and its back live in the right-hand page's coordinates */
+.leaf-space { position: absolute; top: 0; pointer-events: none; }
+.flap .mirror, .flap .plain { position: absolute; inset: 0; }
+/* The leaf's back is the next left-hand page; pre-mirror it so the fold's reflection reads normally */
+.flap .mirror { transform: scaleX(-1); }
+.flap.printed .flap-shade { opacity: .6; }

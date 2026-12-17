@@ -16,6 +16,7 @@ import {
 import { Cover, forgetCover } from './Cover';
 import { Dialog, MenuItem, NameDialog, Popover } from './ui';
 import { Icon, type IconName } from './icons';
+import { onBack } from '../native';
 
 type View =
   | { kind: 'all' }
@@ -80,6 +81,21 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
     const t = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // Android Back closes whatever is open before leaving the app.
+  useEffect(
+    () =>
+      onBack(() => {
+        if (modal) setModal(null);
+        else if (menu) setMenu(null);
+        else if (selected) setSelected(null);
+        else if (query) setQuery('');
+        else if (view.kind !== 'all') setView({ kind: 'all' });
+        else return false;
+        return true;
+      }),
+    [modal, menu, selected, query, view],
+  );
 
   // If the collection being viewed is deleted, fall back to All Books.
   useEffect(() => {

@@ -14,6 +14,7 @@ import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLa
 import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
+import { onBack, setBarsForBackground, setImmersive } from '../native';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
 import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
@@ -71,7 +72,12 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   }, []);
 
   // Single page: full width in portrait; a book-shaped page in landscape.
-  const pageW = size.w <= 900 ? size.w : Math.min(size.w, Math.round(size.h * 0.78));
+  // Two pages side by side when a tablet is held sideways (and both pages stay a readable width).
+  const spreadW = Math.min(Math.floor(size.w / 2), Math.round(size.h * 0.75));
+  const spread = settings.spread && size.w > size.h && spreadW >= 330;
+  const pageW = spread ? spreadW : size.w <= 900 ? size.w : Math.min(size.w, Math.round(size.h * 0.78));
+  /** Pages per screen */
+  const step = spread ? 2 : 1;
   const layout = useMemo<PageLayout | null>(
     () => (size.w ? computeLayout(pageW, size.h, settings) : null),
     [pageW, size.h, size.w, settings],
@@ -117,11 +123,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   );
 
   const cur = chapter(loc.spine);
-  const page = !cur
+  const rawPage = !cur
     ? 0
     : loc.offset != null
       ? pageForOffset(cur, loc.offset)
       : Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages)));
+  // In a spread, `page` is the left-hand page.
+  const page = rawPage - (rawPage % step);
+  /** First page of the last screen of a chapter */
+  const lastScreen = (cl: ChapterLayout) => cl.pages - 1 - ((cl.pages - 1) % step);
   const curPos: Pos = { spine: loc.spine, page };
   const posToLoc = (p: Pos): Loc => {
     const cl = chapter(p.spine);
@@ -136,8 +146,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   const nextPos: Pos | null = !cur
     ? null
-    : page + 1 < cur.pages
-      ? { spine: loc.spine, page: page + 1 }
+    : page + step < cur.pages
+      ? { spine: loc.spine, page: page + step }
       : chapter(loc.spine + 1)
         ? { spine: loc.spine + 1, page: 0 }
         : null;
@@ -145,9 +155,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const prevPos: Pos | null = !cur
     ? null
     : page > 0
-      ? { spine: loc.spine, page: page - 1 }
+      ? { spine: loc.spine, page: page - step }
       : prevChapter
-        ? { spine: loc.spine - 1, page: prevChapter.pages - 1 }
+        ? { spine: loc.spine - 1, page: lastScreen(prevChapter) }
         : null;
 
   // ---- Chrome & panels ----
@@ -194,17 +204,24 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
   const pageRange = (pos: Pos): [number, number] => {
     const cl = chapter(pos.spine)!;
+    if (pos.page >= cl.pages) return [Infinity, Infinity]; // blank right-hand page
     return [cl.pageStarts[pos.page], pos.page + 1 < cl.pages ? cl.pageStarts[pos.page + 1] : Infinity];
   };
+  /** Pages on screen for a position: one, or two in a spread. */
+  const pagesAt = (pos: Pos): Pos[] => (spread ? [pos, { spine: pos.spine, page: pos.page + 1 }] : [pos]);
+  const bookmarksOnScreen = (pos: Pos) => pagesAt(pos).flatMap(bookmarksOn);
   const bookmarksOn = (pos: Pos) => {
     if (!chapter(pos.spine)) return [];
     const [s, e] = pageRange(pos);
     return bookmarks.filter((b) => b.spine === pos.spine && b.start >= s && b.start < e);
   };
 
-  /** The text root of the page on screen. */
-  const currentRoot = () =>
-    stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(curPos)}"] .book-columns`) ?? null;
+  /** Text roots of the pages on screen (each holds the whole chapter, shifted to its page). */
+  const currentRoots = () =>
+    pagesAt(curPos)
+      .map((p) => stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(p)}"]:not(.blank) .book-columns`))
+      .filter((r): r is HTMLElement => !!r);
+  const currentRoot = () => currentRoots()[0] ?? null;
   const textOf = (start: number, end: number) => {
     const root = currentRoot();
     if (!root) return '';
@@ -213,7 +230,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   const toggleBookmark = async () => {
     if (!cur) return;
-    const existing = bookmarksOn(curPos);
+    const existing = bookmarksOnScreen(curPos);
     if (existing.length) {
       await Promise.all(existing.map((b) => deleteAnnotation(b.id)));
       setToast('Bookmark removed');
@@ -238,26 +255,45 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   };
   useEffect(clearSel, [loc]);
 
+  // Android: full-screen while reading; status bar back with the toolbars.
+  useEffect(() => setImmersive(!chrome && panel === 'none' && !noteFor), [chrome, panel, noteFor]);
+  useEffect(() => setBarsForBackground(['dusk', 'night', 'black'].includes(settings.theme)), [settings.theme]);
+  useEffect(() => () => setImmersive(false), []);
+  // Android Back: close the innermost thing first, then the book.
+  useEffect(() =>
+    onBack(() => {
+      if (noteFor) setNoteFor(null);
+      else if (sel) clearSel();
+      else if (panel !== 'none') setPanel('none');
+      else onClose();
+      return true;
+    }),
+  );
+
   // Selection rectangles, measured from the text of the page on screen.
   useLayoutEffect(() => {
-    const root = sel && currentRoot();
-    if (!sel || !root) {
+    const roots = sel ? currentRoots() : [];
+    if (!sel || !roots.length) {
       setSelRects([]);
       return;
     }
-    const win = root.parentElement!.getBoundingClientRect();
-    const idx = indexText(root);
+    // A selection can run from the left page onto the right one: each page contributes
+    // the rectangles that fall inside its own window.
     const rects: Rect[] = [];
-    for (let i = 0; i < idx.nodes.length; i++) {
-      const ns = idx.starts[i];
-      const node = idx.nodes[i];
-      if (ns + node.data.length <= sel.start || ns >= sel.end) continue;
-      const r = document.createRange();
-      r.setStart(node, Math.max(0, sel.start - ns));
-      r.setEnd(node, Math.min(node.data.length, sel.end - ns));
-      for (const c of Array.from(r.getClientRects())) {
-        if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
-        rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+    for (const root of roots) {
+      const win = root.parentElement!.getBoundingClientRect();
+      const idx = indexText(root);
+      for (let i = 0; i < idx.nodes.length; i++) {
+        const ns = idx.starts[i];
+        const node = idx.nodes[i];
+        if (ns + node.data.length <= sel.start || ns >= sel.end) continue;
+        const r = document.createRange();
+        r.setStart(node, Math.max(0, sel.start - ns));
+        r.setEnd(node, Math.min(node.data.length, sel.end - ns));
+        for (const c of Array.from(r.getClientRects())) {
+          if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
+          rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+        }
       }
     }
     setSelRects(rects);
@@ -307,8 +343,12 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const flapShadeRef = useRef<HTMLDivElement>(null);
   const castRef = useRef<HTMLDivElement>(null);
 
-  const upperEl = () =>
-    turnRef.current ? stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(turnRef.current.upper)}"]`) : null;
+  const upperEl = () => {
+    const t = turnRef.current;
+    if (!t) return null;
+    const leaf = spread ? { spine: t.upper.spine, page: t.upper.page + 1 } : t.upper;
+    return stageRef.current?.querySelector<HTMLElement>(`[data-key="${posKey(leaf)}"]`) ?? null;
+  };
 
   /** Draw the turning page with its corner at P. */
   const applyP = useCallback(
@@ -319,9 +359,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       const W = layout.width;
       const H = layout.height;
       if (settings.turn === 'slide') {
+        // The whole screen (one page, or both pages of a spread) slides away.
         const progress = Math.min(1, Math.max(0, (W - raw.x) / (2 * W)));
-        upper.style.transform = `translateX(${-progress * W}px)`;
-        upper.style.boxShadow = progress > 0 && progress < 1 ? '8px 0 24px rgba(0,0,0,.25)' : '';
+        const dist = W * step;
+        stageRef.current!.querySelectorAll<HTMLElement>('.page-view.role-upper').forEach((el) => {
+          el.style.transform = `translateX(${-progress * dist}px)`;
+          el.style.boxShadow = progress > 0 && progress < 1 ? '8px 0 24px rgba(0,0,0,.25)' : '';
+        });
         return;
       }
       const P = constrain(raw, t.corner, W, H);
@@ -358,7 +402,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         strip(cast, Math.min(90, g.reach / 3 + 10));
       }
     },
-    [layout, settings.turn],
+    [layout, settings.turn, step, spread],
   );
 
   useLayoutEffect(() => {
@@ -455,8 +499,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   /** Character offset under a point on the current page, or null. */
   const caretOffset = (x: number, y: number): number | null => {
-    const root = currentRoot();
-    if (!root) return null;
+    const roots = currentRoots();
+    if (!roots.length) return null;
     let node: Node | null = null;
     let off = 0;
     const d = document as Document & {
@@ -470,7 +514,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       const r = d.caretRangeFromPoint(x, y);
       if (r) [node, off] = [r.startContainer, r.startOffset];
     }
-    if (!node || !root.contains(node)) return null;
+    const root = node && roots.find((r) => r.contains(node));
+    if (!node || !root) return null;
     return offsetOf(root, node, off);
   };
 
@@ -681,8 +726,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const totalSize = book.spine.reduce((s, x) => s + x.size, 0);
   const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
   const percent = Math.round((doneSize / totalSize) * 100);
-  const pagesLeft = cur ? cur.pages - page - 1 : 0;
-  const atEnd = !!cur && loc.spine === book.spine.length - 1 && page === cur.pages - 1;
+  const pagesLeft = cur ? Math.max(0, cur.pages - page - step) : 0;
+  const atEnd = !!cur && loc.spine === book.spine.length - 1 && page + step >= cur.pages;
 
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
@@ -704,13 +749,28 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     [],
   );
 
-  const views: { pos: Pos; role: 'current' | 'upper' | 'under' | 'hidden' }[] = [];
-  const add = (pos: Pos | null, role: (typeof views)[number]['role']) => {
-    if (pos && chapter(pos.spine) && !views.some((v) => posKey(v.pos) === posKey(pos))) views.push({ pos, role });
+  type Role = 'current' | 'upper' | 'under' | 'hidden';
+  const views: { pos: Pos; role: Role; side: 'single' | 'left' | 'right'; blank: boolean }[] = [];
+  const add = (pos: Pos | null, role: Role, rightRole: Role = role) => {
+    if (!pos || !chapter(pos.spine)) return;
+    const pages = chapter(pos.spine)!.pages;
+    pagesAt(pos).forEach((p, i) => {
+      if (views.some((v) => posKey(v.pos) === posKey(p))) return;
+      const side = !spread ? 'single' : i === 0 ? 'left' : 'right';
+      views.push({ pos: p, role: i === 0 ? role : rightRole, side, blank: p.page >= pages });
+    });
   };
+  const curlSpread = spread && settings.turn === 'curl';
   if (turn) {
-    add(turn.upper, 'upper');
-    add(turn.under, 'under');
+    if (curlSpread) {
+      // The right-hand page is the leaf that turns. The left page stays put until the
+      // leaf lands on it; the next spread's left page is printed on the leaf's back.
+      add(turn.upper, 'under', 'upper');
+      add(turn.under, 'hidden', 'under');
+    } else {
+      add(turn.upper, 'upper');
+      add(turn.under, 'under');
+    }
   } else {
     add(curPos, 'current');
   }
@@ -718,8 +778,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   add(nextPos, 'hidden');
   add(curPos, 'hidden');
 
+  const runningHeadFor = (p: Pos, side: 'single' | 'left' | 'right') =>
+    side === 'left' ? book.title : runningHead(p.spine);
+  // What the back of the turning leaf shows: a faint mirror of the same page when reading
+  // one page at a time, or the next spread's left-hand page in a two-page spread.
+  const backPage = turn ? (curlSpread ? turn.under : turn.upper) : null;
+  const flapChapter = backPage && chapter(backPage.spine);
+
   const theme = THEMES[settings.theme];
-  const flapChapter = turn && chapter(turn.upper.spine);
 
   return (
     <div
@@ -736,42 +802,53 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         onPointerCancel={onPointerUp}
       >
         {layout && (
-          <div ref={stageRef} className="stage" style={{ width: layout.width, height: layout.height }}>
-            {views.map(({ pos, role }) => (
+          <div
+            ref={stageRef}
+            className={`stage ${spread ? 'spread' : ''}`}
+            style={{ width: layout.width * step, height: layout.height }}
+          >
+            {views.map(({ pos, role, side, blank }) => (
               <PageView
                 key={posKey(pos)}
                 dataKey={posKey(pos)}
                 chapter={chapter(pos.spine)!}
-                html={htmlFor(pos.spine)}
-                bookmarked={bookmarksOn(pos).length > 0}
+                html={blank ? '' : htmlFor(pos.spine)}
+                bookmarked={!blank && bookmarksOn(pos).length > 0}
                 page={pos.page}
                 layout={layout}
-                runningHead={runningHead(pos.spine)}
+                runningHead={blank ? '' : runningHeadFor(pos, side)}
                 role={role}
+                side={side}
+                blank={blank}
               />
             ))}
-            {turn && settings.turn === 'curl' && (
-              <>
+            {spread && <div className="gutter" aria-hidden="true" />}
+            {turn && settings.turn === 'curl' && backPage && (
+              <div className="leaf-space" style={{ left: spread ? layout.width : 0, width: layout.width, height: layout.height }}>
                 <div ref={castRef} className="cast-shadow" />
                 {flapChapter && (
                   <div className="flap-wrap">
-                    <div ref={flapRef} className="flap">
-                      <PageView
-                        dataKey="flap"
-                        chapter={flapChapter}
-                        html={htmlFor(turn.upper.spine)}
-                        bookmarked={bookmarksOn(turn.upper).length > 0}
-                        page={turn.upper.page}
-                        layout={layout}
-                        runningHead={runningHead(turn.upper.spine)}
-                        role="current"
-                      />
-                      <div className="flap-paper" />
+                    <div ref={flapRef} className={`flap ${curlSpread ? 'printed' : ''}`}>
+                      <div className={curlSpread ? 'mirror' : 'plain'}>
+                        <PageView
+                          dataKey="flap"
+                          chapter={flapChapter}
+                          html={htmlFor(backPage.spine)}
+                          bookmarked={bookmarksOn(backPage).length > 0}
+                          page={backPage.page}
+                          layout={layout}
+                          runningHead={runningHeadFor(backPage, curlSpread ? 'left' : 'single')}
+                          role="current"
+                          side="single"
+                          blank={false}
+                        />
+                      </div>
+                      {!curlSpread && <div className="flap-paper" />}
                       <div ref={flapShadeRef} className="flap-shade" />
                     </div>
                   </div>
                 )}
-              </>
+              </div>
             )}
             {!cur && <div className="loading">Opening…</div>}
           </div>
@@ -813,10 +890,10 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             ☰
           </button>
           <button
-            className={`bar-btn bookmark ${cur && bookmarksOn(curPos).length ? 'on' : ''}`}
+            className={`bar-btn bookmark ${cur && bookmarksOnScreen(curPos).length ? 'on' : ''}`}
             onClick={toggleBookmark}
-            aria-label={cur && bookmarksOn(curPos).length ? 'Remove bookmark' : 'Bookmark this page'}
-            aria-pressed={!!(cur && bookmarksOn(curPos).length)}
+            aria-label={cur && bookmarksOnScreen(curPos).length ? 'Remove bookmark' : 'Bookmark this page'}
+            aria-pressed={!!(cur && bookmarksOnScreen(curPos).length)}
           >
             <svg width="18" height="20" viewBox="0 0 18 20" aria-hidden="true">
               <path d="M3 1.5h12v17l-6-4.2-6 4.2z" strokeWidth="1.7" strokeLinejoin="round" />
