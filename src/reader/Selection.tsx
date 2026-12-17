@@ -37,6 +37,10 @@ interface MenuProps {
   color: HighlightColor;
   underline: boolean;
   hasNote: boolean;
+  /** False while reading a translation: highlights and notes belong to the original text */
+  annotate: boolean;
+  /** Present when the passage can be translated */
+  onTranslate?: () => void;
   onHighlight: () => void;
   onColor: (c: HighlightColor) => void;
   onUnderline: () => void;
@@ -57,6 +61,12 @@ const ShareIcon = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
     <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5" />
     <path d="M8 11H6v9h12v-9h-2" />
+  </svg>
+);
+const TranslateGlyph = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
+    <path d="M3 5h9M7.5 3v2M5 5c.6 3 2.7 5.6 5.5 7M10 5c-.6 3-2.8 5.7-6 7.2" />
+    <path d="m12.5 20 4-9 4 9M14 17h5" />
   </svg>
 );
 const TrashIcon = () => (
@@ -104,14 +114,24 @@ export function SelectionMenu(p: MenuProps) {
     >
       {p.mode === 'actions' ? (
         <>
-          <button className="act" onClick={p.onHighlight}>
-            <span className={`mini-dot hl-${p.color}`} />
-            Highlight
-          </button>
-          <span className="sep" />
-          <button className="act" onClick={p.onNote}>Note</button>
-          <span className="sep" />
+          {p.annotate && (
+            <>
+              <button className="act" onClick={p.onHighlight}>
+                <span className={`mini-dot hl-${p.color}`} />
+                Highlight
+              </button>
+              <span className="sep" />
+              <button className="act" onClick={p.onNote}>Note</button>
+              <span className="sep" />
+            </>
+          )}
           <button className="act" onClick={p.onCopy}>Copy</button>
+          {p.onTranslate && (
+            <>
+              <span className="sep" />
+              <button className="act" onClick={p.onTranslate}>Translate</button>
+            </>
+          )}
           <span className="sep" />
           <button className="act" onClick={p.onShare}>Share</button>
         </>
@@ -141,6 +161,11 @@ export function SelectionMenu(p: MenuProps) {
           <button className={`icon ${p.hasNote ? 'has' : ''}`} aria-label={p.hasNote ? 'Edit note' : 'Add note'} onClick={p.onNote}>
             <NoteIcon />
           </button>
+          {p.onTranslate && (
+            <button className="icon" aria-label="Translate" onClick={p.onTranslate}>
+              <TranslateGlyph />
+            </button>
+          )}
           <button className="icon" aria-label="Share" onClick={p.onShare}>
             <ShareIcon />
           </button>

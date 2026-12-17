@@ -15,6 +15,9 @@ import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './tex
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
+import { bookLang, canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
+import { TranslateSheet } from '../translate/TranslateSheet';
+import { BookTranslatePanel, stopBookTranslation } from '../translate/BookTranslatePanel';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
 import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
@@ -83,10 +86,22 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     [pageW, size.h, size.w, settings],
   );
 
-  // ---- Chapter cache (reset whenever pagination changes) ----
+  // ---- Reading in another language ----
+  // The book's own language (books without one are treated as English); null if we can't translate it.
+  const srcLang: Lang | null = canTranslate ? (book.language ? bookLang(book.language) : 'en') : null;
+  const readInKey = `folio.readIn.${bookId}`;
+  const [viewLang, setViewLangState] = useState<Lang | null>(() => {
+    const l = localStorage.getItem(readInKey) as Lang | null;
+    return srcLang && l && l !== srcLang ? l : null;
+  });
+  const [trProgress, setTrProgress] = useState<{ spine: number; done: number; total: number } | null>(null);
+  useEffect(() => () => stopBookTranslation(), []);
+
+  // ---- Chapter cache (reset whenever pagination or the reading language changes) ----
+  const cacheKey = layout ? `${layout.key}|${viewLang ?? ''}` : '';
   const cache = useRef({ key: '', map: new Map<number, ChapterLayout>(), pending: new Map<number, Promise<ChapterLayout>>() });
-  if (layout && cache.current.key !== layout.key) {
-    cache.current = { key: layout.key, map: new Map(), pending: new Map() };
+  if (layout && cache.current.key !== cacheKey) {
+    cache.current = { key: cacheKey, map: new Map(), pending: new Map() };
   }
   const [, setVersion] = useState(0);
   const ensure = useCallback(
@@ -101,6 +116,18 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           i,
           book
             .loadChapter(i)
+            .then((html) =>
+              viewLang && srcLang
+                ? translateChapter(bookId, i, html, srcLang, viewLang, (done, total) =>
+                    setTrProgress(done < total ? { spine: i, done, total } : null),
+                  ).catch((e) => {
+                    setTrProgress(null);
+                    setToast(`Couldn’t translate: ${e instanceof Error ? e.message : String(e)}`);
+                    setViewLang(null);
+                    return html;
+                  })
+                : html,
+            )
             .then((html) => measureChapter(html, layout, settings))
             .then((cl) => {
               if (cache.current.key === key) {
@@ -113,13 +140,30 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       }
       return c.pending.get(i)!;
     },
-    [book, layout, settings],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [book, layout, settings, viewLang],
   );
   const chapter = (i: number) => cache.current.map.get(i);
 
   // ---- Position ----
-  const [loc, setLoc] = useState<Loc>(() =>
-    initialLoc && initialLoc.spine < book.spine.length ? initialLoc : { spine: 0, frac: 0 },
+  const [loc, setLoc] = useState<Loc>(() => {
+    const l = initialLoc && initialLoc.spine < book.spine.length ? initialLoc : { spine: 0, frac: 0 };
+    // Character offsets belong to the original text; in a translation, go by position in the chapter.
+    return viewLang ? { spine: l.spine, frac: l.frac } : l;
+  });
+  /** Switch between the original and a translation, keeping roughly the same place. */
+  const viewLangRef = useRef(viewLang);
+  viewLangRef.current = viewLang;
+  const setViewLang = useCallback(
+    (l: Lang | null) => {
+      if (viewLangRef.current === l) return;
+      viewLangRef.current = l;
+      if (l) localStorage.setItem(readInKey, l);
+      else localStorage.removeItem(readInKey);
+      setLoc((p) => ({ spine: p.spine, frac: p.frac }));
+      setViewLangState(l);
+    },
+    [readInKey],
   );
 
   const cur = chapter(loc.spine);
@@ -162,7 +206,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   // ---- Chrome & panels ----
   const [chrome, setChrome] = useState(true);
-  const [panel, setPanel] = useState<'none' | 'toc' | 'settings'>('none');
+  const [panel, setPanel] = useState<'none' | 'toc' | 'settings' | 'translate'>('none');
+  const [translating, setTranslating] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
     if (!toast) return;
@@ -186,6 +231,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const decoCache = useRef(new Map<number, { base: string; sig: string; out: string }>());
   const htmlFor = (spine: number) => {
     const base = chapter(spine)!.html;
+    if (viewLang) return base; // highlights belong to the original text
     const hs = highlightsBySpine.get(spine) ?? [];
     const sig = hs.map((h) => `${h.id}:${h.start}:${h.end}:${h.color}:${h.style}:${h.note ? 1 : 0}`).join('|');
     const hit = decoCache.current.get(spine);
@@ -211,7 +257,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const pagesAt = (pos: Pos): Pos[] => (spread ? [pos, { spine: pos.spine, page: pos.page + 1 }] : [pos]);
   const bookmarksOnScreen = (pos: Pos) => pagesAt(pos).flatMap(bookmarksOn);
   const bookmarksOn = (pos: Pos) => {
-    if (!chapter(pos.spine)) return [];
+    if (!chapter(pos.spine) || viewLang) return [];
     const [s, e] = pageRange(pos);
     return bookmarks.filter((b) => b.spine === pos.spine && b.start >= s && b.start < e);
   };
@@ -277,6 +323,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   useEffect(() =>
     onBack(() => {
       if (noteFor) setNoteFor(null);
+      else if (translating) setTranslating(null);
       else if (sel) clearSel();
       else if (panel !== 'none') setPanel('none');
       else onClose();
@@ -807,13 +854,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const latest = useRef<[Loc, number, boolean] | null>(null);
   useEffect(() => {
     if (!cur) return;
-    latest.current = [loc, atEnd ? 1 : doneSize / totalSize, atEnd];
+    const saveLoc = viewLang ? { spine: loc.spine, frac: loc.frac } : loc;
+    latest.current = [saveLoc, atEnd ? 1 : doneSize / totalSize, atEnd];
     const t = setTimeout(() => {
       if (latest.current) onProgressRef.current?.(...latest.current);
       latest.current = null;
     }, 400);
     return () => clearTimeout(t);
-  }, [loc, cur, atEnd, doneSize, totalSize]);
+  }, [loc, cur, atEnd, doneSize, totalSize, viewLang]);
   // Save straight away when the book is closed.
   useEffect(
     () => () => {
@@ -924,7 +972,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
                 )}
               </div>
             )}
-            {!cur && <div className="loading">Opening…</div>}
+            {!cur && (
+              <div className="loading">
+                {viewLang && trProgress && trProgress.spine === loc.spine
+                  ? `Translating into ${langNative(viewLang)}… ${Math.round((trProgress.done / trProgress.total) * 100)}%`
+                  : viewLang
+                    ? `Translating into ${langNative(viewLang)}…`
+                    : 'Opening…'}
+              </div>
+            )}
           </div>
         )}
         {sel && !sel.editId && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
@@ -937,6 +993,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           color={editing?.color ?? lastColor()}
           underline={editing?.style === 'underline'}
           hasNote={!!editing?.note}
+          annotate={!viewLang}
+          onTranslate={srcLang && !viewLang ? () => {
+            setTranslating(editing?.text ?? textOf(sel.start, sel.end));
+            clearSel();
+          } : undefined}
           onHighlight={highlightSelection}
           onColor={(color) => setHighlightStyle({ color, style: 'highlight' })}
           onUnderline={() =>
@@ -970,6 +1031,16 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           <button className="bar-btn" onClick={() => setPanel('toc')} aria-label="Contents and highlights">
             ☰
           </button>
+          {srcLang && (
+            <button
+              className={`bar-btn translate ${viewLang ? 'on' : ''}`}
+              onClick={() => setPanel('translate')}
+              aria-label="Read in another language"
+            >
+              {viewLang ? <span className="lang-badge">{viewLang.toUpperCase()}</span> : <TranslateIcon />}
+            </button>
+          )}
+          {!viewLang && (
           <button
             className={`bar-btn bookmark ${cur && bookmarksOnScreen(curPos).length ? 'on' : ''}`}
             onClick={toggleBookmark}
@@ -980,6 +1051,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
               <path d="M3 1.5h12v17l-6-4.2-6 4.2z" strokeWidth="1.7" strokeLinejoin="round" />
             </svg>
           </button>
+          )}
           <button className="bar-btn aa" onClick={() => setPanel('settings')} aria-label="Appearance">
             <span>A</span>A
           </button>
@@ -1004,7 +1076,10 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           annotations={annotations}
           chapterLabel={chapterLabel}
           onPick={(i) => goTo(i.spineIndex, i.fragment)}
-          onPickAnnotation={(a) => goTo(a.spine, undefined, a.start)}
+          onPickAnnotation={(a) => {
+            setViewLang(null);
+            goTo(a.spine, undefined, a.start);
+          }}
           onDeleteAnnotation={(a) => deleteAnnotation(a.id)}
           onEditNote={(a) => setNoteFor({ annotation: a, quote: a.text, initial: a.note ?? '' })}
           onCopyAll={() => copyText(markdown(), 'Highlights copied as Markdown')}
@@ -1024,6 +1099,20 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       )}
       {toast && <div className="reader-toast">{toast}</div>}
       {panel === 'settings' && <SettingsPanel settings={settings} update={updateSettings} />}
+      {panel === 'translate' && srcLang && (
+        <BookTranslatePanel book={book} bookId={bookId} from={srcLang} viewLang={viewLang} onChange={setViewLang} />
+      )}
+      {translating && srcLang && (
+        <TranslateSheet
+          text={translating}
+          from={srcLang}
+          onCopy={(t) => {
+            copyText(t);
+            setTranslating(null);
+          }}
+          onClose={() => setTranslating(null)}
+        />
+      )}
     </div>
   );
 }
@@ -1038,4 +1127,13 @@ function findChapterLabel(items: TocItem[], spine: number): string | undefined {
   };
   walk(items);
   return best;
+}
+
+function TranslateIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 5h9M7.5 3v2M5 5c.6 3 2.7 5.6 5.5 7M10 5c-.6 3-2.8 5.7-6 7.2" />
+      <path d="m12.5 20 4-9 4 9M14 17h5" />
+    </svg>
+  );
 }

@@ -32,6 +32,17 @@ export interface AnnotationRecord {
   updatedAt: number;
 }
 
+/** A translated chapter, saved so the book reads offline and doesn't need translating twice. */
+export interface TranslationRecord {
+  /** `${bookId}:${lang}:${spine}` */
+  id: string;
+  bookId: string;
+  lang: string;
+  spine: number;
+  html: string;
+  createdAt: number;
+}
+
 export interface BookRecord {
   id: string;
   title: string;
@@ -67,6 +78,7 @@ export const db = new Dexie('folio') as Dexie & {
   files: EntityTable<FileRecord, 'id'>;
   collections: EntityTable<CollectionRecord, 'id'>;
   annotations: EntityTable<AnnotationRecord, 'id'>;
+  translations: EntityTable<TranslationRecord, 'id'>;
 };
 
 db.version(1).stores({
@@ -77,6 +89,9 @@ db.version(1).stores({
 });
 db.version(2).stores({
   annotations: 'id, bookId, [bookId+spine], createdAt',
+});
+db.version(3).stores({
+  translations: 'id, bookId, [bookId+lang]',
 });
 
 export const newId = (prefix: string) =>
@@ -150,10 +165,11 @@ export async function seedSamples() {
 }
 
 export async function deleteBooks(ids: string[]) {
-  await db.transaction('rw', db.books, db.files, db.annotations, async () => {
+  await db.transaction('rw', [db.books, db.files, db.annotations, db.translations], async () => {
     await db.books.bulkDelete(ids);
     await db.files.bulkDelete(ids);
     await db.annotations.where('bookId').anyOf(ids).delete();
+    await db.translations.where('bookId').anyOf(ids).delete();
   });
 }
 

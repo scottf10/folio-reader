@@ -16,6 +16,8 @@ export interface Book {
   spine: SpineItem[];
   toc: TocItem[];
   coverUrl?: string;
+  /** Language code from the book's metadata, lower-case (e.g. "en", "es", "pt-br"), or "" */
+  language: string;
   /** Load a chapter's sanitized HTML body (images rewritten to blob URLs). */
   loadChapter(index: number): Promise<string>;
   /** Free blob URLs. */
@@ -83,6 +85,7 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
   // 2. Metadata
   const title = text(byName(opf, 'title')[0]) || 'Untitled';
   const author = byName(opf, 'creator').map(text).filter(Boolean).join(', ') || 'Unknown author';
+  const language = (text(byName(opf, 'language')[0]) || '').toLowerCase();
 
   // 3. Manifest + spine
   const manifest = new Map<string, { href: string; type: string; props: string }>();
@@ -219,6 +222,7 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
     spine,
     toc,
     coverUrl,
+    language,
     loadChapter,
     close() {
       blobUrls.forEach((u) => URL.revokeObjectURL(u));

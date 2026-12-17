@@ -18,6 +18,7 @@ import { Dialog, MenuItem, NameDialog, Popover } from './ui';
 import { Icon, type IconName } from './icons';
 import { onBack } from '../native';
 import { Notebook, type OpenAt } from './Notebook';
+import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
 
 type View =
   | { kind: 'all' }
@@ -25,7 +26,8 @@ type View =
   | { kind: 'want' }
   | { kind: 'finished' }
   | { kind: 'collection'; id: string }
-  | { kind: 'notes' };
+  | { kind: 'notes' }
+  | { kind: 'settings' };
 type Sort = 'recent' | 'title' | 'author' | 'progress' | 'added';
 
 const BUILT_IN: { view: View; label: string; icon: IconName }[] = [
@@ -78,6 +80,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
   const [modal, setModal] = useState<Modal | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [offerLanguages, setOfferLanguages] = useState(shouldOfferLanguages);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -111,7 +114,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       ? true
       : v.kind === 'collection'
         ? b.collections.includes(v.id)
-        : v.kind === 'notes'
+        : v.kind === 'notes' || v.kind === 'settings'
           ? false
           : b.status === v.kind;
 
@@ -136,6 +139,8 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       ? (collections.find((c) => c.id === view.id)?.name ?? '')
       : view.kind === 'notes'
         ? 'Highlights & Notes'
+        : view.kind === 'settings'
+          ? 'Settings'
         : BUILT_IN.find((b) => sameView(b.view, view))!.label;
   const count = (v: View) => books?.filter((b) => inView(b, v)).length ?? 0;
 
@@ -253,10 +258,26 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
               <span className="nav-name">New Collection</span>
             </button>
           )}
+          <div className="nav-bottom">
+            <button
+              className={`nav-item ${view.kind === 'settings' ? 'active' : ''}`}
+              onClick={() => setView({ kind: 'settings' })}
+            >
+              <span className="nav-icon"><Icon name="settings" /></span>
+              <span className="nav-name">Settings</span>
+            </button>
+          </div>
         </nav>
       </aside>
 
-      {view.kind === 'notes' ? (
+      {view.kind === 'settings' ? (
+        <main className="content">
+          <header className="toolbar">
+            <h1>Settings</h1>
+          </header>
+          <TranslationSettings />
+        </main>
+      ) : view.kind === 'notes' ? (
         <main className="content">
           <header className="toolbar">
             <h1>Highlights &amp; Notes</h1>
@@ -471,6 +492,8 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           ))}
         </Popover>
       )}
+
+      {offerLanguages && !modal && <LanguageOffer onDone={() => setOfferLanguages(false)} />}
 
       {modal?.type === 'newCollection' && (
         <NameDialog
@@ -711,6 +734,7 @@ function EmptyState({ view, query, onAdd }: { view: View; query: string; onAdd: 
         finished: { h: 'No finished books yet', p: 'Books are marked finished when you reach the last page, or from the ⋯ menu.' },
         collection: { h: 'This collection is empty', p: 'Use a book’s ⋯ menu and choose Add to Collection, or add new books while you’re here.' },
         notes: { h: '', p: '' },
+        settings: { h: '', p: '' },
       }[view.kind];
   return (
     <section className="empty">

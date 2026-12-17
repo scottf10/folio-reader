@@ -626,3 +626,48 @@
 @media (pointer: fine) {
   .reader-viewport .book-columns { cursor: text; }
 }
+
+/* ---------- Translation ---------- */
+.bar-btn.translate { display: grid; place-items: center; }
+.lang-badge {
+  font: 700 11px/1 system-ui, sans-serif; letter-spacing: .05em; padding: 4px 6px; border-radius: 6px;
+  background: #c2552d; color: #fff;
+}
+.tr-sheet blockquote { font-style: normal; }
+.tr-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.tr-from { font-size: 14px; color: var(--book-muted); white-space: nowrap; }
+.tr-targets { flex: 1; }
+.tr-targets button { color: var(--book-ink); }
+.tr-result {
+  font-family: var(--book-font); font-size: 18px; line-height: 1.55; padding: 12px 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--book-ink) 5%, transparent); max-height: 45vh; overflow-y: auto;
+}
+.tr-wait { color: var(--book-muted); display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.tr-download { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, #c2552d 10%, transparent); }
+.tr-download p { flex: 1 1 220px; margin: 0; font-size: 14px; line-height: 1.45; }
+.tr-download .btn { border: 0; border-radius: 999px; padding: 8px 18px; background: #c2552d; color: #fff; font-weight: 600; }
+.tr-download .lang-error { flex-basis: 100%; padding: 0; }
+.sheet.tr-panel {
+  top: calc(58px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  right: 12px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: pop .16s ease;
+}
+.tr-panel .settings-head h3 { margin: 0; font-size: 17px; }
+.tr-panel .settings-help { font-size: 13px; color: var(--book-muted); margin: 0 0 10px; line-height: 1.45; }
+.tr-options { display: flex; flex-direction: column; border-radius: 12px; overflow: hidden; background: color-mix(in srgb, var(--book-ink) 6%, transparent); }
+.tr-option { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; background: none; border: 0; padding: 12px 14px; text-align: left; }
+.tr-option + .tr-option { border-top: 1px solid color-mix(in srgb, var(--book-ink) 8%, transparent); }
+.tr-option strong { font-size: 16px; }
+.tr-option span { font-size: 12px; color: var(--book-muted); }
+.tr-option.on { box-shadow: inset 3px 0 0 #c2552d; background: color-mix(in srgb, #c2552d 9%, transparent); }
+.tr-option.on strong { color: #c2552d; }
+.tr-progress { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--book-muted); }
+.tr-book-actions { display: flex; gap: 8px; margin-top: 12px; }
