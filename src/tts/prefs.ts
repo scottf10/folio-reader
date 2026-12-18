@@ -6,7 +6,7 @@ import type { Lang } from '../translate/translator';
  * reading speed, free-only mode, and how much of each free allowance this device has used.
  */
 
-export type EngineId = 'native' | 'wavenet' | 'neural2' | 'chirp3' | 'gemini-lite' | 'gemini-flash';
+export type EngineId = 'native' | 'standard' | 'wavenet' | 'neural2' | 'chirp3' | 'gemini-lite' | 'gemini-flash';
 
 export interface EngineInfo {
   id: EngineId;
@@ -32,6 +32,15 @@ export const ENGINES: EngineInfo[] = [
     allowance: 'Unlimited',
     needs: 'none',
     sync: 'word',
+  },
+  {
+    id: 'standard',
+    name: 'Google Standard',
+    description: 'Basic, clear voice quality. The most free listening time.',
+    allowance: '~74 free hours a month (4 million characters)',
+    needs: 'cloud',
+    freeChars: 4_000_000,
+    sync: 'sentence',
   },
   {
     id: 'wavenet',

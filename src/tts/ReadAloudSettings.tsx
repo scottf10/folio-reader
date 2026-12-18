@@ -112,10 +112,11 @@ export function ReadAloudSettings() {
 function Usage({ engine }: { engine: EngineInfo }) {
   if (engine.freeChars) {
     const used = charsUsed(engine.id);
-    const hours = used / (engine.freeChars / 18);
+    // About 55,000 characters an hour of speech (1 million ≈ 18 hours).
+    const hours = used / 55_500;
     return (
       <span className="tts-engine-usage">
-        This month: {used.toLocaleString()} of {engine.freeChars.toLocaleString()} characters (~{hours === 0 ? 0 : hours < 10 ? hours.toFixed(1) : Math.round(hours)} h)
+        This month: {used.toLocaleString()} of {engine.freeChars.toLocaleString()} characters ({hours === 0 ? "0 h" : hours < 0.1 ? "under 0.1 h" : `~${hours < 10 ? hours.toFixed(1) : Math.round(hours)} h`})
       </span>
     );
   }
@@ -188,7 +189,7 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
   );
 }
 
-/** Connect a Google Cloud API key for the WaveNet, Neural2 and Chirp 3 HD voices. */
+/** Connect a Google Cloud API key for the Standard, WaveNet, Neural2 and Chirp 3 HD voices. */
 function CloudKeySetup() {
   const key = useCloudKey();
   const { key: gemini } = useGemini();
@@ -211,7 +212,7 @@ function CloudKeySetup() {
 
   return (
     <div className="tts-cloud">
-      <div className="ai-pick-title">Google Cloud voices (WaveNet, Neural2, Chirp 3 HD)</div>
+      <div className="ai-pick-title">Google Cloud voices (Standard, WaveNet, Neural2, Chirp 3 HD)</div>
       {key ? (
         <div className="ai-connected">
           <span className="ai-ok">✓ Connected</span>

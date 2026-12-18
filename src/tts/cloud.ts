@@ -4,7 +4,7 @@ import { SPEECH_LANG, type EngineId } from './prefs';
 import { base64ToBytes, estimateTimes, type Synth, type WordTime } from './audio';
 
 /**
- * Google Cloud Text-to-Speech (WaveNet, Neural2, Chirp 3 HD), with the reader's own API key.
+ * Google Cloud Text-to-Speech (Standard, WaveNet, Neural2, Chirp 3 HD), with the reader's own API key.
  * The key stays on this device and is sent only to Google, in a request header.
  */
 
@@ -81,7 +81,7 @@ export function forgetCloudKey() {
   listeners.forEach((l) => l());
 }
 
-const FAMILY: Partial<Record<EngineId, RegExp>> = { wavenet: /-Wavenet-/, neural2: /-Neural2-/, chirp3: /-Chirp3-HD-/ };
+const FAMILY: Partial<Record<EngineId, RegExp>> = { standard: /-Standard-/, wavenet: /-Wavenet-/, neural2: /-Neural2-/, chirp3: /-Chirp3-HD-/ };
 
 export interface CloudVoice {
   name: string;
