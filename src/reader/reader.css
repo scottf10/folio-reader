@@ -729,10 +729,11 @@
 .ai-head h3 { margin: 0; font: 600 17px system-ui, Roboto, sans-serif; color: var(--book-ink); }
 .ai-by { margin-left: auto; font-size: 12px; color: var(--book-muted); }
 .ai-intro { margin: 0 0 12px; font-size: 14px; line-height: 1.45; color: var(--book-ink); }
-.ai-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.ai-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 .ai-presets button {
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px; padding: 8px 16px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--book-ink); font-weight: 500;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 999px; padding: 4px 11px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--book-ink);
+  font: 500 13.5px/1.35 system-ui, -apple-system, Roboto, sans-serif;
 }
 .ai-thread { display: flex; flex-direction: column; gap: 14px; }
 .ai-q { font-size: 13px; font-weight: 600; color: var(--accent); margin-bottom: 4px; }
@@ -745,17 +746,20 @@
 .ai-a li + li { margin-top: 4px; }
 .ai-a h4 { margin: 12px 0 4px; font-size: 15px; }
 .ai-a code { font-size: .9em; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--book-ink) 8%, transparent); }
-.ai-ask { display: flex; gap: 8px; margin-top: 12px; }
+.ai-ask { display: flex; gap: 6px; margin-top: 10px; }
 .ai-ask input, .ai-key-row input {
   flex: 1; min-width: 0; border-radius: 999px; padding: 10px 16px; outline: none;
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); color: inherit; font: 16px system-ui, Roboto, sans-serif;
 }
 .ai-ask input:focus, .ai-key-row input:focus { border-color: var(--accent); }
+.ai-ask input { padding: 7px 14px; }
 .ai-send {
-  width: 42px; height: 42px; flex-shrink: 0; border: 0; border-radius: 50%;
-  background: var(--accent); color: var(--on-accent); font-size: 20px; font-weight: 700;
+  width: 34px; height: 34px; flex-shrink: 0; border: 0; border-radius: 50%;
+  background: var(--accent); color: var(--on-accent); font-size: 17px; font-weight: 700;
 }
+.ai-sheet .note-actions { margin-top: 12px; }
+.ai-sheet .note-actions button { padding: 6px 14px; font-size: 14px; }
 .ai-send:disabled { opacity: .35; }
 .ai-error { color: var(--danger, #c0392b); font-size: 14px; line-height: 1.45; margin: 8px 0 0; }
 .theme-night .ai-error, .theme-black .ai-error, .theme-dusk .ai-error { color: #ff7a6b; }
@@ -767,7 +771,8 @@
 .ai-presets { align-items: center; }
 .ai-presets button:disabled { opacity: .45; }
 .ai-presets .ai-context { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
-.ai-group { font-size: 13px; color: var(--book-muted); margin-left: 6px; }
+.ai-tr-group { display: flex; align-items: center; gap: 6px; }
+.ai-group { font-size: 12px; color: var(--book-muted); margin-left: 4px; }
 .ai-thread:not(:empty) + .ai-presets { margin-top: 14px; }
 
 /* ---------- Quick translation card ---------- */

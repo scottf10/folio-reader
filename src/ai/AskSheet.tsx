@@ -15,10 +15,25 @@ export interface AskContext {
 }
 
 const CONTEXT = {
-  label: 'Add context',
+  label: 'Context',
   question:
-    'Add context to this passage: explain what is happening and what it means, who or what is mentioned, and any references or unusual words a reader might not know. Don’t spoil anything later in the book.',
+    'Add context to this passage: what is happening here, who or what is mentioned, and any historical, cultural or literary references a reader might not know. Don’t spoil anything later in the book.',
 };
+/** Quick looks: a definition (short, so the faster Flash-Lite answers it) and a plain explanation */
+const QUICK: { label: string; question: string; lite: boolean }[] = [
+  {
+    label: 'Define',
+    lite: true,
+    question:
+      'Define the highlighted word or phrase as it is used in this passage: a short dictionary-style entry with its part of speech, the meaning here, and (briefly) any other common meaning. If several words are highlighted, define the ones a reader is least likely to know. Keep it short.',
+  },
+  {
+    label: 'Explain',
+    lite: false,
+    question:
+      'Explain this passage in plain, simple language: what it is saying and what it means, as you would to a friend. Don’t spoil anything later in the book.',
+  },
+];
 /** Translation by Gemini, into the same varieties as the on-device translator */
 const TRANSLATIONS: { code: string; label: string; into: string }[] = [
   { code: 'es', label: 'Spanish', into: 'Latin American Spanish' },
@@ -135,12 +150,19 @@ export function AskSheet({
               <button className="ai-context" disabled={busy} onClick={() => send(CONTEXT.question, CONTEXT.label)}>
                 {CONTEXT.label}
               </button>
-              <span className="ai-group">Translate</span>
-              {TRANSLATIONS.filter((t) => !context.language?.toLowerCase().startsWith(t.code)).map((t) => (
-                <button key={t.code} disabled={busy} onClick={() => send(translateQuestion(t.into), `Translate into ${t.label}`, translateWithLite())}>
-                  {t.label}
+              {QUICK.map((q) => (
+                <button key={q.label} disabled={busy} onClick={() => send(q.question, q.label, q.lite)}>
+                  {q.label}
                 </button>
               ))}
+              <span className="ai-tr-group">
+                <span className="ai-group">Translate</span>
+                {TRANSLATIONS.filter((t) => !context.language?.toLowerCase().startsWith(t.code)).map((t) => (
+                  <button key={t.code} disabled={busy} onClick={() => send(translateQuestion(t.into), `Translate into ${t.label}`, translateWithLite())}>
+                    {t.label}
+                  </button>
+                ))}
+              </span>
             </div>
             <form
               className="ai-ask"
