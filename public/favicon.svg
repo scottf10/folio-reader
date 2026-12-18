@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><clipPath id="c"><rect width="1024" height="1024" rx="230"/></clipPath><g clip-path="url(#c)"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d0643a"/><stop offset="1" stop-color="#a9441f"/></linearGradient></defs><rect width="1024" height="1024" fill="url(#g)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><clipPath id="c"><rect width="1024" height="1024" rx="230"/></clipPath><g clip-path="url(#c)"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b7a47"/><stop offset="1" stop-color="#1f4f2c"/></linearGradient></defs><rect width="1024" height="1024" fill="url(#g)"/>
   <g transform="translate(512 520) scale(0.92)">
     <path d="M0 -150 C-60 -195 -170 -205 -270 -165 L-270 215 C-170 175 -60 185 0 230 Z" fill="#fffaf2"/>
     <path d="M0 -150 C60 -195 170 -205 270 -165 L270 215 C170 175 60 185 0 230 Z" fill="#f4e6d6"/>
@@ -9,5 +9,5 @@
       <path d="M50 28 C100 8 160 8 215 25"/>
     </g>
     <path d="M0 -150 L0 230" stroke="#d9bfa6" stroke-width="6"/>
-    <path d="M150 -178 L150 -10 L180 -36 L210 -10 L210 -184 Z" fill="#7e2e14"/>
+    <path d="M150 -178 L150 -10 L180 -36 L210 -10 L210 -184 Z" fill="#14361f"/>
   </g></g></svg>
