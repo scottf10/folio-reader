@@ -38,15 +38,17 @@ export const GEMINI_VOICES: { name: string; style: string }[] = [
   { name: 'Sulafat', style: 'Warm' },
 ];
 
-const CACHE = 'folio.geminiTtsModels';
-let found: Promise<{ flash?: string; lite?: string }> | null = null;
+const CACHE = 'folio.geminiTtsModels.v2';
+const WORKS = 'folio.geminiTtsWorks';
+type Found = { flash: string[]; lite: string[] };
+let found: Promise<Found> | null = null;
 
-/** The speech models this key offers: the newest stable Flash TTS and Flash-Lite TTS. */
-export function geminiTtsModels(): Promise<{ flash?: string; lite?: string }> {
+/** All the speech models this key offers, best first: Flash TTS and Flash-Lite TTS. */
+function listModels(): Promise<Found> {
   const key = geminiKey();
-  if (!key) return Promise.resolve({});
+  if (!key) return Promise.resolve({ flash: [], lite: [] });
   try {
-    const c = JSON.parse(localStorage.getItem(CACHE) ?? 'null') as { k: string; flash?: string; lite?: string; at: number } | null;
+    const c = JSON.parse(localStorage.getItem(CACHE) ?? 'null') as (Found & { k: string; at: number }) | null;
     if (c && c.k === key.slice(-6) && Date.now() - c.at < 7 * 86400_000) return Promise.resolve(c);
   } catch {
     /* look again */
@@ -56,9 +58,9 @@ export function geminiTtsModels(): Promise<{ flash?: string; lite?: string }> {
       .then((names) => {
         const tts = names.filter((n) => /tts/i.test(n) && /flash/i.test(n));
         const version = (n: string) => Number(n.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0);
-        const best = (list: string[]) =>
-          list.sort((a, b) => version(b) - version(a) || Number(/preview|exp/.test(a)) - Number(/preview|exp/.test(b)))[0];
-        const out = { flash: best(tts.filter((n) => !/lite/i.test(n))), lite: best(tts.filter((n) => /lite/i.test(n))) };
+        const order = (list: string[]) =>
+          list.sort((a, b) => version(b) - version(a) || Number(/preview|exp/.test(a)) - Number(/preview|exp/.test(b)));
+        const out = { flash: order(tts.filter((n) => !/lite/i.test(n))), lite: order(tts.filter((n) => /lite/i.test(n))) };
         localStorage.setItem(CACHE, JSON.stringify({ ...out, k: key.slice(-6), at: Date.now() }));
         return out;
       })
@@ -67,34 +69,74 @@ export function geminiTtsModels(): Promise<{ flash?: string; lite?: string }> {
   return found;
 }
 
+const works = (): Partial<Record<EngineId, string>> => {
+  try {
+    return JSON.parse(localStorage.getItem(WORKS) ?? '{}');
+  } catch {
+    return {};
+  }
+};
+
+/** The speech model each Gemini voice will use (the one that last worked, else the newest). */
+export async function geminiTtsModels(): Promise<{ flash?: string; lite?: string }> {
+  const f = await listModels();
+  const w = works();
+  return { flash: w['gemini-flash'] ?? f.flash[0], lite: w['gemini-lite'] ?? f.lite[0] };
+}
+
 export class GeminiTtsError extends Error {
   quota = false;
 }
 
-/** Speak a passage with Gemini. Its audio has no word timings, so they're estimated. */
+/** Google's answer when a model can't do speech this way (a newer model may want a different request). */
+const refusedShape = (m: string) => /invalid json payload|unknown name|cannot find field|not found|not supported|modalit/i.test(m);
+const short = (m: string) => m.replace(/^models\//, '');
+
+async function request(model: string, voice: string, text: string, signal?: AbortSignal): Promise<Response> {
+  return geminiCall(`${model}:generateContent`, {
+    method: 'POST',
+    signal,
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: `Read this passage from a book aloud, as a warm, natural audiobook narrator:\n\n${text}` }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
+      },
+    }),
+  });
+}
+
+/**
+ * Speak a passage with Gemini. Its audio has no word timings, so they're estimated.
+ * If a model refuses the request (newer models can change what they accept), the key's other
+ * speech models are tried, and the one that works is remembered.
+ */
 export async function geminiSynth(engine: EngineId, voice: string, text: string, signal?: AbortSignal): Promise<Synth> {
-  const models = await geminiTtsModels();
-  const model = engine === 'gemini-lite' ? models.lite : models.flash;
-  if (!model) throw new GeminiTtsError(`Your Gemini key doesn’t offer ${engine === 'gemini-lite' ? 'Flash-Lite' : 'Flash'} speech yet.`);
-  let res: Response;
-  try {
-    res = await geminiCall(`${model}:generateContent`, {
-      method: 'POST',
-      signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this passage from a book aloud, as a warm, natural audiobook narrator:\n\n${text}` }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
-        },
-      }),
-    });
-  } catch (e) {
-    if ((e as Error).name === 'AbortError') throw e;
-    const err = new GeminiTtsError((e as Error).message);
-    err.quota = /limit/i.test(err.message);
-    throw err;
+  const f = await listModels();
+  const list = engine === 'gemini-lite' ? f.lite : f.flash;
+  const w = works()[engine];
+  const tries = w && list.includes(w) ? [w, ...list.filter((m) => m !== w)] : list;
+  if (!tries.length) throw new GeminiTtsError(`Your Gemini key doesn’t offer ${engine === 'gemini-lite' ? 'Flash-Lite' : 'Flash'} speech yet.`);
+  let res: Response | null = null;
+  let last = '';
+  for (const model of tries) {
+    try {
+      res = await request(model, voice, text, signal);
+      if (w !== model) localStorage.setItem(WORKS, JSON.stringify({ ...works(), [engine]: model }));
+      break;
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      const msg = (e as Error).message;
+      if (refusedShape(msg)) {
+        last = `${short(model)}: ${msg}`;
+        continue;
+      }
+      const err = new GeminiTtsError(msg);
+      err.quota = /limit/i.test(msg);
+      throw err;
+    }
   }
+  if (!res) throw new GeminiTtsError(`Gemini’s speech models refused the request (${last})`);
   const body = (await res.json()) as { candidates?: { content?: { parts?: { inlineData?: { mimeType: string; data: string } }[] } }[] };
   const part = body.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
   if (!part) throw new GeminiTtsError('Gemini didn’t send any audio back.');
