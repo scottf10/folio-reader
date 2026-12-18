@@ -81,7 +81,7 @@ class FallBack extends Error {}
 
 const needsKey = (e: EngineId) => engineInfo(e).needs;
 /** Passage length for each engine: short for the device voice (quick to stop and restart), longer online. */
-const passageLength = (e: EngineId) => (e === 'native' ? 350 : e === 'standard' || e === 'wavenet' || e === 'neural2' ? 1100 : 1500);
+const passageLength = (e: EngineId) => (e === 'native' ? 350 : e === 'standard' ? 1100 : 1500);
 
 /** Fetch (or load from the cache) an online voice's audio for a passage. */
 async function synthesize(engine: EngineId, lang: Lang, text: string, signal?: AbortSignal): Promise<Synth> {

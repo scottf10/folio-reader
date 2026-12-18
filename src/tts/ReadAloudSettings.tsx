@@ -189,7 +189,7 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
   );
 }
 
-/** Connect a Google Cloud API key for the Standard, WaveNet, Neural2 and Chirp 3 HD voices. */
+/** Connect a Google Cloud API key for the Standard and Chirp 3 HD voices. */
 function CloudKeySetup() {
   const key = useCloudKey();
   const { key: gemini } = useGemini();
@@ -212,7 +212,7 @@ function CloudKeySetup() {
 
   return (
     <div className="tts-cloud">
-      <div className="ai-pick-title">Google Cloud voices (Standard, WaveNet, Neural2, Chirp 3 HD)</div>
+      <div className="ai-pick-title">Google Cloud voices (Standard, Chirp 3 HD)</div>
       {key ? (
         <div className="ai-connected">
           <span className="ai-ok">✓ Connected</span>

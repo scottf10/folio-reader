@@ -4,7 +4,7 @@ import { SPEECH_LANG, type EngineId } from './prefs';
 import { base64ToBytes, estimateTimes, type Synth, type WordTime } from './audio';
 
 /**
- * Google Cloud Text-to-Speech (Standard, WaveNet, Neural2, Chirp 3 HD), with the reader's own API key.
+ * Google Cloud Text-to-Speech (Standard and Chirp 3 HD voices), with the reader's own API key.
  * The key stays on this device and is sent only to Google, in a request header.
  */
 
@@ -81,7 +81,7 @@ export function forgetCloudKey() {
   listeners.forEach((l) => l());
 }
 
-const FAMILY: Partial<Record<EngineId, RegExp>> = { standard: /-Standard-/, wavenet: /-Wavenet-/, neural2: /-Neural2-/, chirp3: /-Chirp3-HD-/ };
+const FAMILY: Partial<Record<EngineId, RegExp>> = { standard: /-Standard-/, chirp3: /-Chirp3-HD-/ };
 
 export interface CloudVoice {
   name: string;
@@ -89,7 +89,7 @@ export interface CloudVoice {
 }
 const voiceCache = new Map<string, Promise<CloudVoice[]>>();
 
-/** The voices of one family (WaveNet, Neural2 or Chirp 3 HD) for a language. */
+/** The voices of one family (Standard or Chirp 3 HD) for a language. */
 export function cloudVoices(engine: EngineId, lang: Lang): Promise<CloudVoice[]> {
   const id = `${engine}:${lang}`;
   if (!voiceCache.has(id)) {
@@ -119,7 +119,7 @@ function sentenceStarts(text: string): number[] {
 }
 
 /**
- * Speak a passage. WaveNet and Neural2 mark where each sentence starts (Google bills the marks
+ * Speak a passage. Standard voices mark where each sentence starts (Google bills the marks
  * as characters, so per word would use the free hours up far faster); words within a sentence,
  * and all of Chirp 3 HD (which has no marks), are timed by estimate.
  * Returns the audio and the characters Google will count.

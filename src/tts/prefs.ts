@@ -6,7 +6,7 @@ import type { Lang } from '../translate/translator';
  * reading speed, free-only mode, and how much of each free allowance this device has used.
  */
 
-export type EngineId = 'native' | 'standard' | 'wavenet' | 'neural2' | 'chirp3' | 'gemini-lite' | 'gemini-flash';
+export type EngineId = 'native' | 'standard' | 'chirp3' | 'gemini-lite' | 'gemini-flash';
 
 export interface EngineInfo {
   id: EngineId;
@@ -36,28 +36,10 @@ export const ENGINES: EngineInfo[] = [
   {
     id: 'standard',
     name: 'Google Standard',
-    description: 'Basic, clear voice quality. The most free listening time.',
+    description: 'Natural voice quality, with the most free listening time.',
     allowance: '~74 free hours a month (4 million characters)',
     needs: 'cloud',
     freeChars: 4_000_000,
-    sync: 'sentence',
-  },
-  {
-    id: 'wavenet',
-    name: 'Google WaveNet',
-    description: 'Natural voice quality.',
-    allowance: '~18 free hours a month (1 million characters)',
-    needs: 'cloud',
-    freeChars: 1_000_000,
-    sync: 'sentence',
-  },
-  {
-    id: 'neural2',
-    name: 'Google Neural2',
-    description: 'Enhanced voice quality.',
-    allowance: '~18 free hours a month (1 million characters)',
-    needs: 'cloud',
-    freeChars: 1_000_000,
     sync: 'sentence',
   },
   {
@@ -118,7 +100,17 @@ function load(): TtsPrefs {
     const langs = { ...DEFAULTS.langs };
     for (const l of ['en', 'es', 'pt'] as Lang[]) {
       const c = v.langs?.[l];
-      if (c && ENGINES.some((e) => e.id === c.engine)) langs[l] = { engine: c.engine, voices: c.voices ?? {} };
+      if (!c) continue;
+      // WaveNet and Neural2 were removed: Google's voices of those kinds sound the same as its
+      // Standard ones (and use up the free allowance 4 times as fast). Move to the Standard voice.
+      const old = c.engine as string;
+      if (old === 'wavenet' || old === 'neural2') {
+        const was = (c.voices as Record<string, string | undefined>)?.[old];
+        c.engine = 'standard';
+        c.voices = { ...c.voices, standard: c.voices?.standard || (was ? was.replace(/-(Wavenet|Neural2)-/, '-Standard-') : '') };
+      }
+      if (ENGINES.some((e) => e.id === c.engine))
+        langs[l] = { engine: c.engine, voices: Object.fromEntries(Object.entries(c.voices ?? {}).filter(([k]) => ENGINES.some((e) => e.id === k))) };
     }
     return { ...DEFAULTS, ...v, langs };
   } catch {
