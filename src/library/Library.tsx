@@ -18,6 +18,7 @@ import { Dialog, MenuItem, NameDialog, Popover } from './ui';
 import { Icon, type IconName } from './icons';
 import { onBack } from '../native';
 import { Notebook, type OpenAt } from './Notebook';
+import { AppearanceSettings } from './AppearanceSettings';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
 
 type View =
@@ -275,6 +276,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           <header className="toolbar">
             <h1>Settings</h1>
           </header>
+          <AppearanceSettings />
           <TranslationSettings />
         </main>
       ) : view.kind === 'notes' ? (

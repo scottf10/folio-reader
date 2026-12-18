@@ -4,6 +4,7 @@ import Library from './library/Library';
 import type { OpenAt } from './library/Notebook';
 import { db, importEpub, loadBookFile, openBookFile, saveProgress, seedSamples, setPasswordPrompt, type BookRecord } from './library/db';
 import { PasswordDialog } from './library/PasswordDialog';
+import { useAppTheme } from './theme';
 import { installBackButton, listenForOpenedFiles, setBarsForBackground, setImmersive } from './native';
 import Reader from './reader/Reader';
 
@@ -42,11 +43,12 @@ export default function App() {
   }, []);
 
   // System bars follow the library's light/dark look when no book is open.
+  const { dark: appDark } = useAppTheme();
   useEffect(() => {
     if (open) return;
     setImmersive(false);
-    setBarsForBackground(window.matchMedia('(prefers-color-scheme: dark)').matches);
-  }, [open]);
+    setBarsForBackground(appDark);
+  }, [open, appDark]);
 
   // Closing the reader. Opening a book adds a browser-history entry, so the browser's
   // Back button returns to the library too; closing from the UI removes that entry.
