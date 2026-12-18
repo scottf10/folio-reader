@@ -43,6 +43,8 @@ interface MenuProps {
   onTranslate?: () => void;
   /** Ask Gemini about the passage */
   onAsk: () => void;
+  /** Read the passage aloud */
+  onListen: () => void;
   onHighlight: () => void;
   onColor: (c: HighlightColor) => void;
   onUnderline: () => void;
@@ -77,6 +79,12 @@ const SparkIcon = () => (
     <path d="M19 15.5c.25 1.9 1.1 2.75 3 3-1.9.25-2.75 1.1-3 3-.25-1.9-1.1-2.75-3-3 1.9-.25 2.75-1.1 3-3z" />
   </svg>
 );
+const SpeakerIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
+    <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+    <path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" />
+  </svg>
+);
 const TrashIcon = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
     <path d="M4.5 6.5h15M9.5 6.5V4h5v2.5M6.5 6.5l1 13.5h9l1-13.5M10.5 10.5v6M13.5 10.5v6" />
@@ -90,6 +98,9 @@ const TrashIcon = () => (
 export function SelectionMenu(p: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; below: boolean } | null>(null);
+  /** The mode whose row didn't fit across the screen, so it wraps onto more rows */
+  const [stackFor, setStackFor] = useState<string | null>(null);
+  const stacked = stackFor === p.mode;
   const top = Math.min(...p.rects.map((r) => r.y));
   const bottom = Math.max(...p.rects.map((r) => r.y + r.h));
   const left = Math.min(...p.rects.map((r) => r.x));
@@ -97,9 +108,13 @@ export function SelectionMenu(p: MenuProps) {
 
   useLayoutEffect(() => {
     const el = ref.current!;
+    const pad = 10;
+    if (!stacked && el.scrollWidth > window.innerWidth - 2 * pad) {
+      setStackFor(p.mode);
+      return;
+    }
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    const pad = 10;
     const cx = (left + right) / 2;
     // Above the selection when there's room (leaving space for the start handle), else below.
     const above = top - h - 22;
@@ -108,12 +123,12 @@ export function SelectionMenu(p: MenuProps) {
       top: above > pad ? above : Math.min(bottom + 26, window.innerHeight - h - pad),
       below: above <= pad,
     });
-  }, [top, bottom, left, right, p.mode]);
+  }, [top, bottom, left, right, p.mode, stacked]);
 
   return (
     <div
       ref={ref}
-      className={`sel-menu mode-${p.mode}`}
+      className={`sel-menu mode-${p.mode}${stacked ? ' stacked' : ''}`}
       role="toolbar"
       aria-label={p.mode === 'palette' ? 'Highlight colour' : 'Selection'}
       style={pos ? { left: pos.left, top: pos.top } : { visibility: 'hidden', left: 0, top: 0 }}
@@ -142,6 +157,8 @@ export function SelectionMenu(p: MenuProps) {
               <button className="act" onClick={p.onTranslate}>Translate</button>
             </>
           )}
+          <span className="sep" />
+          <button className="act" onClick={p.onListen}>Read Aloud</button>
           <span className="sep" />
           <button className="act" onClick={p.onShare}>Share</button>
         </>
@@ -179,6 +196,9 @@ export function SelectionMenu(p: MenuProps) {
               <TranslateGlyph />
             </button>
           )}
+          <button className="icon" aria-label="Read aloud" onClick={p.onListen}>
+            <SpeakerIcon />
+          </button>
           <button className="icon" aria-label="Share" onClick={p.onShare}>
             <ShareIcon />
           </button>

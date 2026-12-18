@@ -15,8 +15,8 @@ import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLa
 import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
-import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
-import { canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
+import { isNative, onBack, setBarsForBackground, setImmersive, shareText } from '../native';
+import { bookLang, canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
 import { QuickTranslate } from '../translate/QuickTranslate';
 import { detectBookLang, detectLang, knownBookLang } from '../translate/detect';
 import { useGemini } from '../ai/gemini';
@@ -1014,11 +1014,19 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     });
   // Stop when the book closes, or when the text changes under it (another language, new pagination).
   useEffect(() => () => narrator.current?.stop(), [cacheKey]);
+  // The language to read in: the translation on screen, else the book's (from its text when known).
+  // Each passage's own language is checked again as it's read.
+  const readingLang: Lang | null = viewLang ?? detected ?? (book.language ? bookLang(book.language) : 'en');
   const startReading = () => {
     if (!cur) return;
     const [s] = pageRange(curPos);
     setChrome(false);
-    narrator.current!.start(curPos.spine, Number.isFinite(s) ? s : 0, viewLang ?? docLang, book.language || 'en-US');
+    narrator.current!.start(curPos.spine, Number.isFinite(s) ? s : 0, readingLang, book.language || 'en-US');
+  };
+  /** Read just the selection aloud. */
+  const readSelection = (s: Sel) => {
+    clearSel();
+    narrator.current!.start(s.spine, s.start, readingLang, book.language || 'en-US', s.end);
   };
   const stopReading = () => narrator.current?.stop();
   const RATES = [0.75, 1, 1.25, 1.5, 2];
@@ -1298,6 +1306,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             clearSel();
           } : undefined}
           onAsk={() => askAbout(sel)}
+          onListen={() => readSelection(sel)}
           onHighlight={highlightSelection}
           onColor={(color) => setHighlightStyle({ color, style: 'highlight' })}
           onUnderline={() =>
@@ -1409,7 +1418,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             {ttsRate}×
           </button>
           <span className="tts-engine-label">
-            {tts.engine === 'native' ? 'Android voice' : engineInfo(tts.engine).name.replace(/^Google /, '')}
+            {tts.engine === 'native' ? (isNative ? 'Android voice' : 'Device voice') : engineInfo(tts.engine).name.replace(/^Google /, '')}
+            {tts.lang ? ` · ${tts.lang.toUpperCase()}` : ''}
           </span>
           <button className="tts-btn" onClick={stopReading} aria-label="Stop reading aloud">
             ✕

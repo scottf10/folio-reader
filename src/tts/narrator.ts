@@ -1,5 +1,7 @@
 import type { Lang } from '../translate/translator';
-import { resolveTimes, type Synth } from './audio';
+import { detectLang } from '../translate/detect';
+import { pcmToWav, resolveTimes, type Synth } from './audio';
+import { isNative } from '../native';
 import { audioId, getAudio, putAudio } from './cache';
 import { cloudKey, cloudSynth } from './cloud';
 import { deviceSpeak, type Speaking } from './device';
@@ -29,6 +31,8 @@ export interface NarratorState {
   /** Waiting for audio */
   loading: boolean;
   engine: EngineId;
+  /** The language being read (null: one Folio has no voice settings for) */
+  lang: Lang | null;
   /** The online voice that failed, when Android's voice took over */
   fellBackFrom?: EngineId;
 }
@@ -117,32 +121,47 @@ export class Narrator {
   private texts = new Map<number, Promise<string | null>>();
   private segCache = new Map<string, Seg[]>();
   private inflight = new Map<string, Promise<Synth>>();
+  /** The book's language, and the language of the passage being read (a quotation can differ) */
+  private bookLang: Lang | null = null;
   private lang: Lang | null = null;
   private rawLang = 'en-US';
+  /** Passage length for this reading (from the book language's engine) */
+  private segMax = 350;
+  /** Stop here (reading just a selection) */
+  private until: { spine: number; offset: number } | null = null;
 
   constructor(private host: NarratorHost) {}
 
   private emit() {
-    this.host.onState({ active: this.active, paused: this.paused, loading: this.loading, engine: this.engine, fellBackFrom: this.fellBackFrom });
+    this.host.onState({ active: this.active, paused: this.paused, loading: this.loading, engine: this.engine, lang: this.lang, fellBackFrom: this.fellBackFrom });
   }
 
-  /** Start reading at a chapter offset. `lang` is the text's language (null: not one we know, use `rawLang`). */
-  start(spine: number, offset: number, lang: Lang | null, rawLang: string) {
+  /**
+   * Start reading at a chapter offset (to `end`, if given: a selection). `lang` is the book's
+   * language (null: not one we know, use `rawLang`); each passage's own language is checked too.
+   */
+  start(spine: number, offset: number, lang: Lang | null, rawLang: string, end?: number) {
     this.halt();
     this.texts.clear();
     this.segCache.clear();
-    this.lang = lang;
+    this.bookLang = this.lang = lang;
     this.rawLang = rawLang || 'en-US';
     this.spine = spine;
     this.offset = offset;
-    this.engine = lang ? getPrefs().langs[lang].engine : 'native';
+    this.until = end != null ? { spine, offset: end } : null;
+    this.engine = this.engineFor(lang);
+    this.segMax = passageLength(this.engine);
     this.fellBackFrom = undefined;
     this.active = true;
     this.paused = false;
-    // Made here, in the tap that started reading, so the browser lets it play.
+    // Made and started here, in the tap that started reading, so the browser (Safari above all)
+    // lets audio and speech play later.
     if (!this.audio) {
       this.audio = new Audio();
       (this.audio as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+      this.audio.src = URL.createObjectURL(pcmToWav(new Uint8Array(4800), 24000));
+      this.audio.play().catch(() => undefined);
+      if (!isNative && typeof speechSynthesis !== 'undefined') speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
     }
     this.emit();
     this.run(++this.gen);
@@ -196,6 +215,15 @@ export class Narrator {
     }
   }
 
+  /** The engine for a language: the one chosen in Settings, or Android's after a fallback. */
+  private engineFor(l: Lang | null): EngineId {
+    return this.fellBackFrom || !l ? 'native' : getPrefs().langs[l].engine;
+  }
+  /** A passage's language: its own when it's clearly another (a quotation), else the book's. */
+  private langOf(seg: Seg): Lang | null {
+    return (seg.text.length > 60 ? detectLang(seg.text) : null) ?? this.bookLang;
+  }
+
   private halt() {
     this.gen++;
     this.speaking?.stop();
@@ -212,7 +240,7 @@ export class Narrator {
   }
 
   private async segs(spine: number): Promise<Seg[]> {
-    const max = passageLength(this.engine);
+    const max = this.segMax;
     const k = `${spine}:${max}`;
     if (!this.segCache.has(k)) {
       const t = await this.text(spine);
@@ -239,7 +267,14 @@ export class Narrator {
         return;
       }
       const segs = await this.segs(this.spine);
-      const seg = segs.find((s) => s.end > this.offset);
+      const until = this.until;
+      if (until && (this.spine !== until.spine || this.offset >= until.offset)) {
+        this.stop();
+        return;
+      }
+      let seg = segs.find((s) => s.end > this.offset);
+      if (seg && until && seg.end > until.offset)
+        seg = { ...seg, end: until.offset, text: text.slice(seg.start, until.offset) };
       if (!seg) {
         // End of the chapter: on to the next.
         this.spine++;
@@ -249,6 +284,14 @@ export class Narrator {
       let from = Math.max(seg.start, this.offset);
       // Never start mid-word (a page can begin partway through a hyphenated word).
       while (from > seg.start && /[\p{L}\p{N}'’-]/u.test(text[from - 1])) from--;
+      // Read each passage in its own language, with that language's voice.
+      const l = this.langOf(seg);
+      const engine = this.engineFor(l);
+      if (l !== this.lang || engine !== this.engine) {
+        this.lang = l;
+        this.engine = engine;
+        this.emit();
+      }
       let ok: boolean;
       try {
         ok = this.engine === 'native' ? await this.playDevice(seg, from, gen) : await this.playOnline(seg, from, gen);
@@ -294,10 +337,10 @@ export class Narrator {
     });
   }
 
-  private fetch(seg: Seg): Promise<Synth> {
-    const k = `${this.engine}:${seg.spine}:${seg.start}:${seg.end}`;
+  private fetch(seg: Seg, engine: EngineId, lang: Lang): Promise<Synth> {
+    const k = `${engine}:${lang}:${seg.spine}:${seg.start}:${seg.end}`;
     if (!this.inflight.has(k)) {
-      const p = synthesize(this.engine, this.lang!, seg.text);
+      const p = synthesize(engine, lang, seg.text);
       this.inflight.set(k, p);
       p.catch(() => undefined).finally(() => setTimeout(() => this.inflight.delete(k), 60_000));
     }
@@ -307,16 +350,18 @@ export class Narrator {
   /** Fetch the passage after `seg` in the background, so it's ready when this one ends. */
   private async prefetch(seg: Seg) {
     const segs = await this.segs(seg.spine);
-    const i = segs.indexOf(seg);
-    let next = segs[i + 1];
+    let next = segs.find((s) => s.start >= seg.end);
     if (!next) next = (await this.segs(seg.spine + 1))[0];
-    if (next && this.engine !== 'native') this.fetch(next).catch(() => undefined);
+    if (!next || (this.until && (next.spine !== this.until.spine || next.start >= this.until.offset))) return;
+    const l = this.langOf(next);
+    const e = this.engineFor(l);
+    if (l && e !== 'native') this.fetch(next, e, l).catch(() => undefined);
   }
 
   private async playOnline(seg: Seg, from: number, gen: number): Promise<boolean> {
     if (!this.lang) throw new FallBack('This book’s language isn’t one the online voices are set up for');
     this.setLoading(true);
-    const s = await this.fetch(seg);
+    const s = await this.fetch(seg, this.engine, this.lang);
     if (gen !== this.gen) return false;
     this.prefetch(seg);
     const audio = this.audio!;
