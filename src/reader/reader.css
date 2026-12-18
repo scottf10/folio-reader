@@ -764,3 +764,8 @@
   border: 0; border-radius: 999px; padding: 9px 18px; font-weight: 600; background: var(--accent); color: var(--on-accent);
 }
 .ai-sheet .ai-setup .btn:disabled { opacity: .45; }
+.ai-presets { align-items: center; }
+.ai-presets button:disabled { opacity: .45; }
+.ai-presets .ai-context { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+.ai-group { font-size: 13px; color: var(--book-muted); margin-left: 6px; }
+.ai-thread:not(:empty) + .ai-presets { margin-top: 14px; }

@@ -10,20 +10,23 @@ export interface AskContext {
   title: string;
   author: string;
   chapter: string;
+  /** The book's language code, if known (its own language isn't offered as a translation) */
+  language?: string;
 }
 
-const PRESETS: { label: string; question: string }[] = [
-  { label: 'Explain', question: 'Explain this passage in plain language: what is happening, and what does it mean?' },
-  {
-    label: 'Analyze',
-    question: 'Give a short literary analysis of this passage: its themes, imagery, tone and style, and why it matters in the book.',
-  },
-  { label: 'Define words', question: 'Define the difficult, unusual or old-fashioned words, names and references in this passage.' },
-  {
-    label: 'Background',
-    question: 'What is the context of this passage? Who or what is mentioned, and what has led up to it? Don’t spoil anything later in the book.',
-  },
+const CONTEXT = {
+  label: 'Add context',
+  question:
+    'Add context to this passage: explain what is happening and what it means, who or what is mentioned, and any references or unusual words a reader might not know. Don’t spoil anything later in the book.',
+};
+/** Translation by Gemini, into the same varieties as the on-device translator */
+const TRANSLATIONS: { code: string; label: string; into: string }[] = [
+  { code: 'es', label: 'Spanish', into: 'Latin American Spanish' },
+  { code: 'pt', label: 'Portuguese', into: 'Brazilian Portuguese' },
+  { code: 'en', label: 'English', into: 'English' },
 ];
+const translateQuestion = (into: string) =>
+  `Translate the highlighted passage into ${into}. Give the translation first, on its own. Then, only if something was hard to translate (an idiom, a pun, an old-fashioned word), add one or two short notes about it.`;
 
 const system = (c: AskContext) =>
   [
@@ -128,15 +131,17 @@ export function AskSheet({
               ))}
               <div ref={endRef} />
             </div>
-            {!qa.length && (
-              <div className="ai-presets">
-                {PRESETS.map((p) => (
-                  <button key={p.label} onClick={() => send(p.question, p.label)}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="ai-presets">
+              <button className="ai-context" disabled={busy} onClick={() => send(CONTEXT.question, CONTEXT.label)}>
+                {CONTEXT.label}
+              </button>
+              <span className="ai-group">Translate</span>
+              {TRANSLATIONS.filter((t) => !context.language?.toLowerCase().startsWith(t.code)).map((t) => (
+                <button key={t.code} disabled={busy} onClick={() => send(translateQuestion(t.into), `Translate into ${t.label}`)}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
             <form
               className="ai-ask"
               onSubmit={(e) => {
@@ -147,7 +152,7 @@ export function AskSheet({
               <input
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder={qa.length ? 'Ask a follow-up…' : 'Or ask your own question…'}
+                placeholder={qa.length ? 'Ask a follow-up, or your own question…' : 'Ask your own question…'}
                 aria-label="Your question"
                 enterKeyHint="send"
               />
@@ -164,7 +169,7 @@ export function AskSheet({
           {lastAnswer && onSaveNote && (
             <button
               className="primary"
-              onClick={() => onSaveNote(`Context: ${lastAnswer.label ?? lastAnswer.q}\n\n${lastAnswer.a.trim()}`)}
+              onClick={() => onSaveNote(`${lastAnswer.label ?? lastAnswer.q}\n\n${lastAnswer.a.trim()}`)}
             >
               Save to Note
             </button>

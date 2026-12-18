@@ -72,8 +72,8 @@ export function AiSettings() {
     <section className="settings-section">
       <h2>Context (AI)</h2>
       <p className="settings-help">
-        Select text while reading and choose <strong>Context</strong> for an explanation, analysis or word definitions from
-        Google’s Gemini. It uses your own free Gemini API key.
+        Select text while reading and choose <strong>Context</strong> to have Google’s Gemini add context to a passage,
+        translate it into Spanish, Portuguese or English, or answer your own questions about it. It uses your own free Gemini API key.
       </p>
       <KeySetup />
       <p className="settings-help small">

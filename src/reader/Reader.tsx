@@ -496,6 +496,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         title: book.title,
         author: book.author,
         chapter: chapterLabel(s.spine),
+        language: viewLang ?? book.language,
       },
       sel: viewLang ? undefined : s,
     });
