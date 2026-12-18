@@ -41,6 +41,8 @@ interface MenuProps {
   annotate: boolean;
   /** Present when the passage can be translated */
   onTranslate?: () => void;
+  /** Ask Gemini about the passage */
+  onAsk: () => void;
   onHighlight: () => void;
   onColor: (c: HighlightColor) => void;
   onUnderline: () => void;
@@ -67,6 +69,12 @@ const TranslateGlyph = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" {...I}>
     <path d="M3 5h9M7.5 3v2M5 5c.6 3 2.7 5.6 5.5 7M10 5c-.6 3-2.8 5.7-6 7.2" />
     <path d="m12.5 20 4-9 4 9M14 17h5" />
+  </svg>
+);
+const SparkIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 2.5c.6 4.6 2.9 6.9 7.5 7.5-4.6.6-6.9 2.9-7.5 7.5-.6-4.6-2.9-6.9-7.5-7.5 4.6-.6 6.9-2.9 7.5-7.5z" />
+    <path d="M19 15.5c.25 1.9 1.1 2.75 3 3-1.9.25-2.75 1.1-3 3-.25-1.9-1.1-2.75-3-3 1.9-.25 2.75-1.1 3-3z" />
   </svg>
 );
 const TrashIcon = () => (
@@ -133,6 +141,8 @@ export function SelectionMenu(p: MenuProps) {
             </>
           )}
           <span className="sep" />
+          <button className="act" onClick={p.onAsk}>Ask AI</button>
+          <span className="sep" />
           <button className="act" onClick={p.onShare}>Share</button>
         </>
       ) : (
@@ -166,6 +176,9 @@ export function SelectionMenu(p: MenuProps) {
               <TranslateGlyph />
             </button>
           )}
+          <button className="icon" aria-label="Ask AI" onClick={p.onAsk}>
+            <SparkIcon />
+          </button>
           <button className="icon" aria-label="Share" onClick={p.onShare}>
             <ShareIcon />
           </button>

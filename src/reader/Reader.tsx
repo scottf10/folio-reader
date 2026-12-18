@@ -18,6 +18,7 @@ import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
 import { bookLang, canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
 import { TranslateSheet } from '../translate/TranslateSheet';
+import { AskSheet, type AskContext } from '../ai/AskSheet';
 import { BookTranslatePanel, stopBookTranslation } from '../translate/BookTranslatePanel';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
 import { PageView } from './PageView';
@@ -256,6 +257,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const [chrome, setChrome] = useState(true);
   const [panel, setPanel] = useState<'none' | 'toc' | 'settings' | 'translate'>('none');
   const [translating, setTranslating] = useState<string | null>(null);
+  /** Asking AI about a passage: what's sent, and the highlight the answer can be saved to */
+  const [asking, setAsking] = useState<{ context: AskContext; sel?: Sel } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
     if (!toast) return;
@@ -378,13 +381,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   }, []);
 
   // Android: full-screen while reading; status bar back with the toolbars.
-  useEffect(() => setImmersive(!chrome && panel === 'none' && !noteFor), [chrome, panel, noteFor]);
+  useEffect(() => setImmersive(!chrome && panel === 'none' && !noteFor && !asking), [chrome, panel, noteFor, asking]);
   useEffect(() => setBarsForBackground(['dusk', 'night', 'black'].includes(settings.theme)), [settings.theme]);
   useEffect(() => () => setImmersive(false), []);
   // Android Back: close the innermost thing first, then the book.
   useEffect(() =>
     onBack(() => {
       if (noteFor) setNoteFor(null);
+      else if (asking) setAsking(null);
       else if (translating) setTranslating(null);
       else if (sel) clearSel();
       else if (panel !== 'none') setPanel('none');
@@ -478,6 +482,37 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         note,
         chapter: chapterLabel(n.sel.spine),
       });
+  };
+  /** Open the Ask AI sheet for the selection, with some of the text around it for context. */
+  const askAbout = (s: Sel) => {
+    const text = textIn(s.spine);
+    const passage = (editing?.text ?? text(s.start, s.end)).trim();
+    const before = text(Math.max(0, s.start - 1500), s.start);
+    const after = text(s.end, s.end + 1500);
+    setAsking({
+      context: {
+        passage,
+        surrounding: `${before} [${passage}] ${after}`.trim(),
+        title: book.title,
+        author: book.author,
+        chapter: chapterLabel(s.spine),
+      },
+      sel: viewLang ? undefined : s,
+    });
+    clearSel();
+  };
+  /** Add an answer to the passage's highlight note, highlighting the passage if it isn't yet. */
+  const saveAnswer = async (s: Sel, answer: string) => {
+    const existing = s.editId ? annotations.find((a) => a.id === s.editId) : undefined;
+    if (existing) await updateAnnotation(existing.id, { note: existing.note ? `${existing.note}\n\n${answer}` : answer });
+    else
+      await addHighlight(bookId, s.spine, s.start, s.end, textIn(s.spine), {
+        color: lastColor(),
+        note: answer,
+        chapter: chapterLabel(s.spine),
+      });
+    setAsking(null);
+    setToast('Saved to the highlight’s note');
   };
   const markdown = () => annotationsMarkdown(book.title, book.author, annotations, chapterLabel);
 
@@ -739,7 +774,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       }
       return;
     }
-    if (panel !== 'none' || noteFor || busy.current || e.button !== 0) return;
+    if (panel !== 'none' || noteFor || asking || busy.current || e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const g: NonNullable<typeof gesture.current> = {
       x: e.clientX,
@@ -945,7 +980,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (noteFor) return;
+      if (noteFor || asking || translating) return;
       if (sel) {
         if (e.key === 'Escape') clearSel();
         return;
@@ -1145,6 +1180,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             setTranslating(editing?.text ?? textIn(sel.spine)(sel.start, sel.end));
             clearSel();
           } : undefined}
+          onAsk={() => askAbout(sel)}
           onHighlight={highlightSelection}
           onColor={(color) => setHighlightStyle({ color, style: 'highlight' })}
           onUnderline={() =>
@@ -1256,6 +1292,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       {panel === 'settings' && <SettingsPanel settings={settings} update={updateSettings} fixedLayout={fixed} />}
       {panel === 'translate' && bookSrcLang && (
         <BookTranslatePanel book={book} bookId={bookId} from={bookSrcLang} viewLang={viewLang} onChange={setViewLang} />
+      )}
+      {asking && (
+        <AskSheet
+          context={asking.context}
+          onSaveNote={asking.sel ? (t) => saveAnswer(asking.sel!, t) : undefined}
+          onCopy={(t) => copyText(t)}
+          onClose={() => setAsking(null)}
+        />
       )}
       {translating && srcLang && (
         <TranslateSheet
