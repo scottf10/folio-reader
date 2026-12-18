@@ -16,8 +16,9 @@ import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './tex
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
-import { bookLang, canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
+import { canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
 import { QuickTranslate } from '../translate/QuickTranslate';
+import { detectBookLang, detectLang, knownBookLang } from '../translate/detect';
 import { useGemini } from '../ai/gemini';
 import { AskSheet, type AskContext } from '../ai/AskSheet';
 import { BookTranslatePanel, stopBookTranslation } from '../translate/BookTranslatePanel';
@@ -112,8 +113,19 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   );
 
   // ---- Reading in another language ----
-  // The book's own language (books without one are treated as English); null if we can't translate it.
-  const srcLang: Lang | null = canTranslate ? (book.language ? bookLang(book.language) : 'en') : null;
+  // The book's language: from its text (worked out once per book, in the background), else its
+  // own setting; books that say nothing are treated as English. null: not English/Spanish/Portuguese.
+  const [detected, setDetected] = useState<Lang | null>(() => knownBookLang(bookId, book));
+  useEffect(() => {
+    let live = true;
+    detectBookLang(bookId, book).then((l) => live && l && setDetected(l));
+    return () => {
+      live = false;
+    };
+  }, [bookId, book]);
+  const docLang: Lang | null = detected ?? (book.language ? null : 'en');
+  // The language to translate from on this device; null if we can't translate it.
+  const srcLang: Lang | null = canTranslate ? docLang : null;
   /** Whole-book translation needs reflowable text; PDFs get passage translation only. */
   const bookSrcLang = fixed ? null : srcLang;
   const readInKey = `folio.readIn.${bookId}`;
@@ -168,7 +180,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       return c.pending.get(i)!;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [book, layout, settings, viewLang],
+    [book, layout, settings, viewLang, srcLang],
   );
   const chapter = (i: number) => cache.current.map.get(i);
 
@@ -192,6 +204,10 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     },
     [readInKey],
   );
+  // Once the book's language is known, "reading in" that same language means reading the original.
+  useEffect(() => {
+    if (viewLang && viewLang === bookSrcLang) setViewLang(null);
+  }, [viewLang, bookSrcLang, setViewLang]);
 
   /** First page of the screen (in a PDF spread, see spreadStart) */
   const viewSpine = fixedSpread ? spreadStart(loc.spine) : loc.spine;
@@ -261,7 +277,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const [translating, setTranslating] = useState<{ text: string; rects: Rect[] } | null>(null);
   const { key: aiKey } = useGemini();
   /** The book's language for the built-in translator (null if it doesn't know it) */
-  const quickFrom: Lang | null = book.language ? bookLang(book.language) : 'en';
+  /** A passage's language: its own words when they say clearly (a Spanish quote in an English book), else the book's. */
+  const passageLang = (text: string): Lang | null => detectLang(text) ?? docLang;
   /** Asking AI about a passage: what's sent, and the highlight the answer can be saved to */
   const [asking, setAsking] = useState<{ context: AskContext; sel?: Sel } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -501,7 +518,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         title: book.title,
         author: book.author,
         chapter: chapterLabel(s.spine),
-        language: viewLang ?? book.language,
+        language: viewLang ?? passageLang(passage) ?? book.language,
       },
       sel: viewLang ? undefined : s,
     });
@@ -1311,7 +1328,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         <QuickTranslate
           text={translating.text}
           rects={translating.rects}
-          from={quickFrom}
+          from={passageLang(translating.text)}
           onCopy={(t) => {
             copyText(t);
             setTranslating(null);

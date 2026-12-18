@@ -23,6 +23,8 @@ export interface Book {
   language: string;
   /** Load a chapter's sanitized HTML body (images rewritten to blob URLs). */
   loadChapter(index: number): Promise<string>;
+  /** A chapter's plain text, without laying it out or drawing it (used to tell its language). */
+  sampleText(index: number): Promise<string>;
   /** Free blob URLs. */
   close(): void;
 }
@@ -249,6 +251,14 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
     coverUrl,
     language,
     loadChapter,
+    async sampleText(index: number) {
+      const { href } = spine[index] ?? {};
+      if (!href || encrypted.has(href)) return '';
+      const raw = await read(href);
+      let doc = parse(raw, 'application/xhtml+xml');
+      if (doc.getElementsByTagName('parsererror').length) doc = parse(raw, 'text/html');
+      return (doc.getElementsByTagName('body')[0] ?? doc.documentElement).textContent ?? '';
+    },
     close() {
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
     },

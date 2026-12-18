@@ -200,11 +200,17 @@ export async function openPdf(data: ArrayBuffer | Blob, opts: { name?: string; p
     fixedLayout: true,
     title,
     author,
-    language: '',
+    // The PDF's own language setting, when it has one (e.g. "pt-BR")
+    language: str(info.Language).toLowerCase(),
     spine,
     toc,
     coverUrl,
     loadChapter,
+    async sampleText(index: number) {
+      const page = await doc.getPage(index + 1);
+      const text = await page.getTextContent().catch(() => null);
+      return (text?.items ?? []).map((it) => ('str' in it ? it.str + (it.hasEOL ? ' ' : '') : '')).join('');
+    },
     close() {
       blobUrls.forEach((u) => URL.revokeObjectURL(u));
       doc.loadingTask.destroy();
