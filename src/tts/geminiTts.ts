@@ -97,7 +97,8 @@ async function request(model: string, voice: string, text: string, signal?: Abor
     method: 'POST',
     signal,
     body: JSON.stringify({
-      contents: [{ parts: [{ text: `Read this passage from a book aloud, as a warm, natural audiobook narrator:\n\n${text}` }] }],
+      // Just the passage: newer speech models read any instruction aloud along with it.
+      contents: [{ parts: [{ text }] }],
       generationConfig: {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
