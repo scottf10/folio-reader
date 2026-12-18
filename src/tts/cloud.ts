@@ -135,7 +135,7 @@ export async function cloudSynth(engine: EngineId, lang: Lang, voice: string, te
     input: marks ? { ssml } : { text },
     voice: { languageCode: SPEECH_LANG[lang], ...(voice ? { name: voice } : {}) },
     audioConfig: { audioEncoding: 'MP3' },
-    ...(marks ? { enableTimepointing: ['SSML_MARK'] } : {}),
+    ...(marks ? { enableTimePointing: ['SSML_MARK'] } : {}),
   };
   if (!voice) {
     // No voice chosen: the first of this family for the language.
@@ -143,7 +143,15 @@ export async function cloudSynth(engine: EngineId, lang: Lang, voice: string, te
     if (!first) throw new TtsError('Google has no voices of this kind for this language.');
     body.voice.name = first.name;
   }
-  const res = await call('v1beta1/text:synthesize', key, { method: 'POST', body: JSON.stringify(body), signal });
+  let res: Response;
+  try {
+    res = await call('v1beta1/text:synthesize', key, { method: 'POST', body: JSON.stringify(body), signal });
+  } catch (e) {
+    // If Google ever stops accepting the sentence timing request, speak without it.
+    if (!marks || !/invalid json payload|unknown name/i.test((e as Error).message)) throw e;
+    const plain = { input: { text }, voice: body.voice, audioConfig: body.audioConfig };
+    res = await call('v1beta1/text:synthesize', key, { method: 'POST', body: JSON.stringify(plain), signal });
+  }
   const out = (await res.json()) as { audioContent: string; timepoints?: { markName: string; timeSeconds: number }[] };
   const audio = new Blob([base64ToBytes(out.audioContent) as BlobPart], { type: 'audio/mpeg' });
   const tps = out.timepoints ?? [];
