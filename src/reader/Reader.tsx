@@ -1065,9 +1065,45 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsWord]);
-  // Where the sentence and word being read are, from the page on screen.
+  // Reading along by colouring the text itself: while reading, the page's text fades to grey, the
+  // sentence being read is a little darker, and its words turn back to full colour as they're
+  // spoken. (PDF pages are pictures, and older browsers can't colour text this way: those get bands.)
+  const colourText = !fixed && typeof CSS !== 'undefined' && 'highlights' in CSS;
   useLayoutEffect(() => {
+    if (!colourText) return;
+    const hl = CSS.highlights;
     const roots = ttsWord && !turn ? rootsFor(ttsWord.spine) : [];
+    if (!ttsWord || !roots.length) {
+      hl.delete('tts-spoken');
+      hl.delete('tts-ahead');
+      return;
+    }
+    const spoken: Range[] = [];
+    const ahead: Range[] = [];
+    for (const root of roots) {
+      const idx = indexText(root);
+      const a = rangeFor(idx, ttsWord.sStart, ttsWord.end);
+      const b = rangeFor(idx, ttsWord.end, ttsWord.sEnd);
+      if (a) spoken.push(a);
+      if (b && ttsWord.end < ttsWord.sEnd) ahead.push(b);
+    }
+    hl.set('tts-spoken', new Highlight(...spoken));
+    hl.set('tts-ahead', new Highlight(...ahead));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsWord, page, loc.spine, layout, turn, cur, colourText]);
+  useEffect(
+    () => () => {
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete('tts-spoken');
+        CSS.highlights.delete('tts-ahead');
+      }
+    },
+    [],
+  );
+
+  // Where the sentence and word being read are, from the page on screen (the bands, where text can't be coloured).
+  useLayoutEffect(() => {
+    const roots = ttsWord && !turn && !colourText ? rootsFor(ttsWord.spine) : [];
     if (!ttsWord || !roots.length) return setTtsRects({ lines: [], word: [], jump: false });
     const word: Rect[] = [];
     const parts: Rect[] = [];
@@ -1101,7 +1137,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     }
     setTtsRects((prev) => ({ lines, word, jump: !prev.word[0] || !word[0] || Math.abs(prev.word[0].y - word[0].y) > 2 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ttsWord, page, loc.spine, layout, turn, cur]);
+  }, [ttsWord, page, loc.spine, layout, turn, cur, colourText]);
 
   // ---- Navigation ----
   const goTo = useCallback(
@@ -1227,9 +1263,17 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
-      className={`reader theme-${settings.theme}${fixed ? ' fixed-layout' : ''}`}
+      className={`reader theme-${settings.theme}${fixed ? ' fixed-layout' : ''}${tts && colourText ? ' reading-aloud' : ''}`}
       style={{ ...(layout ? bookStyle(layout, settings) : {}), background: theme.chrome, color: theme.ink }}
     >
+      {colourText && (
+        <style>{`
+          .reader .book-columns, .reader .book-columns * { transition: color .35s ease; }
+          .reader.reading-aloud .book-columns, .reader.reading-aloud .book-columns * { color: color-mix(in srgb, ${theme.ink} 34%, ${theme.bg}) !important; }
+          ::highlight(tts-ahead) { color: color-mix(in srgb, ${theme.ink} 58%, ${theme.bg}); }
+          ::highlight(tts-spoken) { color: ${theme.ink}; }
+        `}</style>
+      )}
       <div
         ref={viewportRef}
         className="reader-viewport"
