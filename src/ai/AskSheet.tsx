@@ -20,7 +20,7 @@ const PRESETS: { label: string; question: string }[] = [
   },
   { label: 'Define words', question: 'Define the difficult, unusual or old-fashioned words, names and references in this passage.' },
   {
-    label: 'Context',
+    label: 'Background',
     question: 'What is the context of this passage? Who or what is mentioned, and what has led up to it? Don’t spoil anything later in the book.',
   },
 ];
@@ -96,10 +96,10 @@ export function AskSheet({
 
   return (
     <div className="note-scrim" onClick={onClose}>
-      <div className="note-sheet ai-sheet" role="dialog" aria-label="Ask AI" onClick={(e) => e.stopPropagation()}>
+      <div className="note-sheet ai-sheet" role="dialog" aria-label="Context" onClick={(e) => e.stopPropagation()}>
         <div className="ai-head">
           <SparkIcon />
-          <h3>Ask AI</h3>
+          <h3>Context</h3>
           <span className="ai-by">Gemini</span>
         </div>
         <blockquote>{context.passage.length > 300 ? `${context.passage.slice(0, 300)}…` : context.passage}</blockquote>
@@ -164,7 +164,7 @@ export function AskSheet({
           {lastAnswer && onSaveNote && (
             <button
               className="primary"
-              onClick={() => onSaveNote(`Ask AI: ${lastAnswer.label ?? lastAnswer.q}\n\n${lastAnswer.a.trim()}`)}
+              onClick={() => onSaveNote(`Context: ${lastAnswer.label ?? lastAnswer.q}\n\n${lastAnswer.a.trim()}`)}
             >
               Save to Note
             </button>

@@ -66,13 +66,13 @@ export function KeySetup({ compact = false }: { compact?: boolean }) {
   );
 }
 
-/** The "Ask AI" section of Settings. */
+/** The "Context" (AI) section of Settings. */
 export function AiSettings() {
   return (
     <section className="settings-section">
-      <h2>Ask AI</h2>
+      <h2>Context (AI)</h2>
       <p className="settings-help">
-        Select text while reading and choose <strong>Ask AI</strong> for an explanation, analysis or word definitions from
+        Select text while reading and choose <strong>Context</strong> for an explanation, analysis or word definitions from
         Google’s Gemini. It uses your own free Gemini API key.
       </p>
       <KeySetup />

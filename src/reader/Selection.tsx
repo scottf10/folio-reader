@@ -141,7 +141,7 @@ export function SelectionMenu(p: MenuProps) {
             </>
           )}
           <span className="sep" />
-          <button className="act" onClick={p.onAsk}>Ask AI</button>
+          <button className="act" onClick={p.onAsk}>Context</button>
           <span className="sep" />
           <button className="act" onClick={p.onShare}>Share</button>
         </>
@@ -176,7 +176,7 @@ export function SelectionMenu(p: MenuProps) {
               <TranslateGlyph />
             </button>
           )}
-          <button className="icon" aria-label="Ask AI" onClick={p.onAsk}>
+          <button className="icon" aria-label="Context" onClick={p.onAsk}>
             <SparkIcon />
           </button>
           <button className="icon" aria-label="Share" onClick={p.onShare}>
