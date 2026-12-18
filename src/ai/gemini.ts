@@ -233,3 +233,21 @@ export function translate(text: string, to: 'en' | 'es' | 'pt', onText: (soFar: 
   ].join(' ');
   return ask(system, [{ role: 'user', text }], onText, signal, { lite: translateWithLite(), temperature: 0.2 });
 }
+
+// ---- Shared with Read Aloud (Gemini speech) ----
+
+/** The saved Gemini key, or '' */
+export const geminiKey = () => read().key;
+
+/** Call the Gemini API with the saved key (errors come back worded for the reader). */
+export function geminiCall(path: string, init: RequestInit = {}): Promise<Response> {
+  const { key } = read();
+  if (!key) return Promise.reject(new AiError('Add your Gemini key in Settings → Context (AI) first.'));
+  return call(path, key, init);
+}
+
+/** Names of the models this key can use */
+export async function geminiModelNames(): Promise<string[]> {
+  const res = await geminiCall('models?pageSize=200');
+  return (((await res.json()) as { models?: ModelInfo[] }).models ?? []).map((m) => m.name);
+}

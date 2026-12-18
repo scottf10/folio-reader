@@ -45,6 +45,17 @@ export interface TranslationRecord {
   createdAt: number;
 }
 
+/** Spoken audio from an online voice, kept so the same passage is never paid for twice. */
+export interface TtsAudioRecord {
+  /** Hash of engine, voice, language and text */
+  id: string;
+  audio: Blob;
+  words: { start: number; end: number; f: number; span?: number }[];
+  spans?: number[];
+  size: number;
+  lastUsed: number;
+}
+
 export interface BookRecord {
   id: string;
   title: string;
@@ -85,6 +96,7 @@ export const db = new Dexie('folio') as Dexie & {
   collections: EntityTable<CollectionRecord, 'id'>;
   annotations: EntityTable<AnnotationRecord, 'id'>;
   translations: EntityTable<TranslationRecord, 'id'>;
+  ttsAudio: EntityTable<TtsAudioRecord, 'id'>;
 };
 
 db.version(1).stores({
@@ -98,6 +110,9 @@ db.version(2).stores({
 });
 db.version(3).stores({
   translations: 'id, bookId, [bookId+lang]',
+});
+db.version(4).stores({
+  ttsAudio: 'id, lastUsed',
 });
 
 export const newId = (prefix: string) =>

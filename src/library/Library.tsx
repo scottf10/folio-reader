@@ -23,6 +23,7 @@ import { Notebook, type OpenAt } from './Notebook';
 import { AppearanceSettings } from './AppearanceSettings';
 import { useShelfDrag } from './useShelfDrag';
 import { AiSettings } from '../ai/KeySetup';
+import { ReadAloudSettings } from '../tts/ReadAloudSettings';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
 
 type View =
@@ -311,6 +312,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           </header>
           <AppearanceSettings />
           <AiSettings />
+          <ReadAloudSettings />
           <TranslationSettings />
         </main>
       ) : view.kind === 'notes' ? (

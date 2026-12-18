@@ -27,6 +27,8 @@ import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
 import { SettingsPanel } from './SettingsPanel';
 import { TocPanel } from './TocPanel';
+import { Narrator, type NarratorState } from '../tts/narrator';
+import { engineInfo, getPrefs, setPrefs } from '../tts/prefs';
 
 interface Pos {
   spine: number;
@@ -414,6 +416,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       else if (translating) setTranslating(null);
       else if (sel) clearSel();
       else if (panel !== 'none') setPanel('none');
+      else if (narrator.current && tts) stopReading();
       else onClose();
       return true;
     }),
@@ -987,6 +990,90 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     else setChrome((c) => !c);
   };
 
+  // ---- Read Aloud ----
+  const narrator = useRef<Narrator | null>(null);
+  const [tts, setTts] = useState<NarratorState | null>(null);
+  const [ttsWord, setTtsWord] = useState<{ spine: number; start: number; end: number } | null>(null);
+  const [ttsRects, setTtsRects] = useState<Rect[]>([]);
+  const [ttsRate, setTtsRate] = useState(() => getPrefs().rate);
+  const ensureRef = useRef(ensure);
+  ensureRef.current = ensure;
+  if (!narrator.current)
+    narrator.current = new Narrator({
+      chapterText: async (spine) => {
+        if (spine >= book.spine.length) return null;
+        const cl = await ensureRef.current(spine);
+        if (!cl) return null;
+        const t = document.createElement('template');
+        t.innerHTML = cl.html;
+        return fullText(indexText(t.content));
+      },
+      onWord: (spine, start, end) => setTtsWord(start < 0 ? null : { spine, start, end }),
+      onState: (s) => setTts(s.active ? s : null),
+      onNotice: (m) => setToast(m),
+    });
+  // Stop when the book closes, or when the text changes under it (another language, new pagination).
+  useEffect(() => () => narrator.current?.stop(), [cacheKey]);
+  const startReading = () => {
+    if (!cur) return;
+    const [s] = pageRange(curPos);
+    setChrome(false);
+    narrator.current!.start(curPos.spine, Number.isFinite(s) ? s : 0, viewLang ?? docLang, book.language || 'en-US');
+  };
+  const stopReading = () => narrator.current?.stop();
+  const RATES = [0.75, 1, 1.25, 1.5, 2];
+  const cycleRate = () => {
+    const r = RATES[(RATES.indexOf(ttsRate) + 1) % RATES.length] ?? 1;
+    setTtsRate(r);
+    setPrefs({ rate: r });
+    narrator.current?.setRate(r);
+  };
+  /** Is a chapter offset on one of the pages on screen? */
+  const onScreen = (spine: number, offset: number) =>
+    !!cur &&
+    pagesAt(curPos).some((p) => {
+      if (p.spine !== spine || !chapter(p.spine)) return false;
+      const [a, b] = pageRange(p);
+      return offset >= a && offset < b;
+    });
+  // Follow the voice onto the next page, unless the reader has paged elsewhere meanwhile.
+  const lastWord = useRef<{ spine: number; start: number } | null>(null);
+  useEffect(() => {
+    const prev = lastWord.current;
+    lastWord.current = ttsWord;
+    if (!ttsWord || !cur || turn || busy.current || onScreen(ttsWord.spine, ttsWord.start)) return;
+    if (prev && !onScreen(prev.spine, prev.start)) return;
+    const next = nextPos && pagesAt(nextPos).some((p) => {
+      if (p.spine !== ttsWord.spine || !chapter(p.spine)) return false;
+      const [a, b] = pageRange(p);
+      return ttsWord.start >= a && ttsWord.start < b;
+    });
+    if (next) turnPage('fwd');
+    else
+      ensure(ttsWord.spine)?.then((cl) => {
+        const pg = pageForOffset(cl, ttsWord.start);
+        setLoc({ spine: ttsWord.spine, frac: pg / cl.pages, offset: ttsWord.start });
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsWord]);
+  // The spoken word's rectangles, from the page on screen.
+  useLayoutEffect(() => {
+    const roots = ttsWord && !turn ? rootsFor(ttsWord.spine) : [];
+    if (!ttsWord || !roots.length) return setTtsRects([]);
+    const rects: Rect[] = [];
+    for (const root of roots) {
+      const win = root.parentElement!.getBoundingClientRect();
+      const r = rangeFor(indexText(root), ttsWord.start, ttsWord.end);
+      if (!r) continue;
+      for (const c of Array.from(r.getClientRects())) {
+        if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
+        rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+      }
+    }
+    setTtsRects(rects);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ttsWord, page, loc.spine, layout, turn, cur]);
+
   // ---- Navigation ----
   const goTo = useCallback(
     async (spine: number, fragment?: string, offset?: number) => {
@@ -1014,7 +1101,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       }
       if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') turnPage('fwd');
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') turnPage('back');
-      else if (e.key === 'Escape') onClose();
+      else if (e.key === 'Escape') (tts ? stopReading() : onClose());
       else return;
       e.preventDefault();
     };
@@ -1189,6 +1276,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           </div>
         )}
         {sel && !sel.editId && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
+        {tts && ttsRects.length > 0 && (
+          <div className="tts-layer" aria-hidden="true">
+            {ttsRects.map((r, i) => (
+              <div key={i} className="tts-word" style={{ left: r.x - 2, top: r.y, width: r.w + 4, height: r.h }} />
+            ))}
+          </div>
+        )}
       </div>
 
       {sel && selDone && selRects.length > 0 && (
@@ -1234,6 +1328,14 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         </button>
         <div className="bar-title">{book.title}</div>
         <div className="bar-actions">
+          <button
+            className={`bar-btn listen ${tts ? 'on' : ''}`}
+            onClick={tts ? stopReading : startReading}
+            aria-label={tts ? 'Stop reading aloud' : 'Read aloud'}
+            aria-pressed={!!tts}
+          >
+            <HeadphonesIcon />
+          </button>
           <button className="bar-btn" onClick={() => setPanel('toc')} aria-label="Contents and highlights">
             ☰
           </button>
@@ -1281,6 +1383,39 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           <span>{percent}%</span>
         </div>
       </footer>
+
+      {tts && (
+        <div className={`tts-player ${chrome ? 'raised' : ''}`} role="region" aria-label="Read aloud">
+          <button className="tts-btn" onClick={() => narrator.current!.skip(-1)} aria-label="Previous sentence">
+            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 3v12M15 3 7 9l8 6z" /></svg>
+          </button>
+          <button
+            className="tts-btn play"
+            onClick={() => (tts.paused ? narrator.current!.resume() : narrator.current!.pause())}
+            aria-label={tts.paused ? 'Resume' : 'Pause'}
+          >
+            {tts.loading && !tts.paused ? (
+              <span className="tts-spin" />
+            ) : tts.paused ? (
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3l10 6-10 6z" /></svg>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3h3v12H5zM10 3h3v12h-3z" /></svg>
+            )}
+          </button>
+          <button className="tts-btn" onClick={() => narrator.current!.skip(1)} aria-label="Next sentence">
+            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14 3v12M3 3l8 6-8 6z" /></svg>
+          </button>
+          <button className="tts-rate" onClick={cycleRate} aria-label={`Speed ${ttsRate}×`}>
+            {ttsRate}×
+          </button>
+          <span className="tts-engine-label">
+            {tts.engine === 'native' ? 'Android voice' : engineInfo(tts.engine).name.replace(/^Google /, '')}
+          </span>
+          <button className="tts-btn" onClick={stopReading} aria-label="Stop reading aloud">
+            ✕
+          </button>
+        </div>
+      )}
 
       {panel !== 'none' && <div className="scrim" onClick={() => setPanel('none')} />}
       {panel === 'toc' && (
@@ -1363,6 +1498,16 @@ function TranslateIcon() {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M3 5h9M7.5 3v2M5 5c.6 3 2.7 5.6 5.5 7M10 5c-.6 3-2.8 5.7-6 7.2" />
       <path d="m12.5 20 4-9 4 9M14 17h5" />
+    </svg>
+  );
+}
+
+function HeadphonesIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <path d="M3 13v-2.5a7 7 0 0 1 14 0V13" strokeLinecap="round" />
+      <rect x="2.5" y="11.5" width="4" height="6" rx="1.6" />
+      <rect x="13.5" y="11.5" width="4" height="6" rx="1.6" />
     </svg>
   );
 }

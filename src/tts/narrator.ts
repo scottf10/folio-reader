@@ -1,0 +1,389 @@
+import type { Lang } from '../translate/translator';
+import { resolveTimes, type Synth } from './audio';
+import { audioId, getAudio, putAudio } from './cache';
+import { cloudKey, cloudSynth } from './cloud';
+import { deviceSpeak, type Speaking } from './device';
+import { geminiSynth } from './geminiTts';
+import { geminiKey } from '../ai/gemini';
+import { SPEECH_LANG, engineInfo, getPrefs, overFreeLimit, recordUse, voiceFor, type EngineId } from './prefs';
+
+/**
+ * Reads a book aloud from a position: splits chapters into passages, speaks them with the chosen
+ * engine (fetching the next passage while the current one plays), reports each word as it's
+ * spoken, and moves on through the book. If an online voice fails, is offline or reaches its free
+ * limit, Android's voice carries on from the same word.
+ */
+
+export interface NarratorHost {
+  /** A chapter's plain text, offsets matching the reader's (null past the end of the book) */
+  chapterText(spine: number): Promise<string | null>;
+  /** The word being spoken (start === -1: none) */
+  onWord(spine: number, start: number, end: number): void;
+  onState(s: NarratorState): void;
+  onNotice(msg: string): void;
+}
+
+export interface NarratorState {
+  active: boolean;
+  paused: boolean;
+  /** Waiting for audio */
+  loading: boolean;
+  engine: EngineId;
+  /** The online voice that failed, when Android's voice took over */
+  fellBackFrom?: EngineId;
+}
+
+interface Seg {
+  spine: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Split text into passages of whole sentences, up to `max` characters (long sentences at commas or spaces). */
+export function passages(text: string, spine: number, max: number): Seg[] {
+  const out: Seg[] = [];
+  const re = /[^.!?…\n]+(?:[.!?…]+["'”’)\]]*|\n+|$)/g;
+  let cur: Seg | null = null;
+  const push = (s: number, e: number) => {
+    const t = text.slice(s, e);
+    if (!t.trim()) return;
+    if (cur && e - cur.start <= max) {
+      cur.end = e;
+      cur.text = text.slice(cur.start, e);
+    } else {
+      if (cur) out.push(cur);
+      cur = { spine, start: s, end: e, text: t };
+    }
+  };
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) && m[0].length) {
+    let s = m.index;
+    const e = m.index + m[0].length;
+    // A sentence longer than a passage: cut it at commas, else spaces.
+    while (e - s > max) {
+      const chunk = text.slice(s, s + max);
+      const cut = Math.max(chunk.lastIndexOf(', '), chunk.lastIndexOf('; ')) + 2 || chunk.lastIndexOf(' ') + 1 || max;
+      push(s, s + cut);
+      s += cut;
+    }
+    push(s, e);
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+class FallBack extends Error {}
+
+const needsKey = (e: EngineId) => engineInfo(e).needs;
+/** Passage length for each engine: short for the device voice (quick to stop and restart), longer online. */
+const passageLength = (e: EngineId) => (e === 'native' ? 350 : e === 'wavenet' || e === 'neural2' ? 1100 : 1500);
+
+/** Fetch (or load from the cache) an online voice's audio for a passage. */
+async function synthesize(engine: EngineId, lang: Lang, text: string, signal?: AbortSignal): Promise<Synth> {
+  const voice = voiceFor(lang, engine);
+  const id = await audioId([engine, voice, lang, text]);
+  const cached = await getAudio(id);
+  if (cached) return cached;
+  if (needsKey(engine) === 'cloud' && !cloudKey()) throw new FallBack(`${engineInfo(engine).name} needs a Google Cloud key`);
+  if (needsKey(engine) === 'gemini' && !geminiKey()) throw new FallBack(`${engineInfo(engine).name} needs your Gemini key`);
+  const over = overFreeLimit(engine, Math.round(text.length * 1.15) + 40);
+  if (over) throw new FallBack(over);
+  let s: Synth;
+  if (needsKey(engine) === 'cloud') {
+    const r = await cloudSynth(engine, lang, voice, text, signal);
+    recordUse(engine, r.billed);
+    s = r;
+  } else {
+    s = await geminiSynth(engine, voice, text, signal);
+    recordUse(engine, text.length);
+  }
+  await putAudio(id, s);
+  return s;
+}
+
+export class Narrator {
+  private gen = 0;
+  private spine = 0;
+  /** Chapter offset to continue from: the start of the word being spoken */
+  private offset = 0;
+  private engine: EngineId = 'native';
+  private fellBackFrom?: EngineId;
+  private paused = false;
+  private loading = false;
+  private active = false;
+  private speaking: Speaking | null = null;
+  private audio: HTMLAudioElement | null = null;
+  private texts = new Map<number, Promise<string | null>>();
+  private segCache = new Map<string, Seg[]>();
+  private inflight = new Map<string, Promise<Synth>>();
+  private lang: Lang | null = null;
+  private rawLang = 'en-US';
+
+  constructor(private host: NarratorHost) {}
+
+  private emit() {
+    this.host.onState({ active: this.active, paused: this.paused, loading: this.loading, engine: this.engine, fellBackFrom: this.fellBackFrom });
+  }
+
+  /** Start reading at a chapter offset. `lang` is the text's language (null: not one we know, use `rawLang`). */
+  start(spine: number, offset: number, lang: Lang | null, rawLang: string) {
+    this.halt();
+    this.texts.clear();
+    this.segCache.clear();
+    this.lang = lang;
+    this.rawLang = rawLang || 'en-US';
+    this.spine = spine;
+    this.offset = offset;
+    this.engine = lang ? getPrefs().langs[lang].engine : 'native';
+    this.fellBackFrom = undefined;
+    this.active = true;
+    this.paused = false;
+    // Made here, in the tap that started reading, so the browser lets it play.
+    if (!this.audio) {
+      this.audio = new Audio();
+      (this.audio as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
+    }
+    this.emit();
+    this.run(++this.gen);
+  }
+
+  pause() {
+    if (!this.active || this.paused) return;
+    this.paused = true;
+    if (this.engine === 'native') this.halt();
+    else this.audio?.pause();
+    this.emit();
+  }
+
+  resume() {
+    if (!this.active || !this.paused) return;
+    this.paused = false;
+    this.emit();
+    if (this.engine === 'native') this.run(++this.gen);
+    else this.audio?.play().catch(() => this.run(++this.gen));
+  }
+
+  stop() {
+    this.halt();
+    this.active = false;
+    this.paused = false;
+    this.loading = false;
+    this.host.onWord(-1, -1, -1);
+    this.emit();
+  }
+
+  /** Jump a passage back or forward. */
+  async skip(dir: 1 | -1) {
+    if (!this.active) return;
+    const segs = await this.segs(this.spine);
+    const i = segs.findIndex((s) => s.end > this.offset);
+    const target = segs[Math.max(0, (i < 0 ? segs.length : i) + dir)];
+    this.halt();
+    if (target) this.offset = target.start;
+    else if (dir > 0) [this.spine, this.offset] = [this.spine + 1, 0];
+    this.paused = false;
+    this.emit();
+    this.run(++this.gen);
+  }
+
+  /** New speed: online audio changes at once; the device voice restarts at the current word. */
+  setRate(rate: number) {
+    if (this.audio) this.audio.playbackRate = rate;
+    if (this.active && !this.paused && this.engine === 'native') {
+      this.halt();
+      this.run(++this.gen);
+    }
+  }
+
+  private halt() {
+    this.gen++;
+    this.speaking?.stop();
+    this.speaking = null;
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.onended = this.audio.onerror = null;
+    }
+  }
+
+  private text(spine: number) {
+    if (!this.texts.has(spine)) this.texts.set(spine, this.host.chapterText(spine));
+    return this.texts.get(spine)!;
+  }
+
+  private async segs(spine: number): Promise<Seg[]> {
+    const max = passageLength(this.engine);
+    const k = `${spine}:${max}`;
+    if (!this.segCache.has(k)) {
+      const t = await this.text(spine);
+      this.segCache.set(k, t == null ? [] : passages(t, spine, max));
+    }
+    return this.segCache.get(k)!;
+  }
+
+  private setLoading(v: boolean) {
+    if (this.loading !== v) {
+      this.loading = v;
+      this.emit();
+    }
+  }
+
+  /** The reading loop: one passage after another until the book ends or something stops it. */
+  private async run(gen: number) {
+    while (gen === this.gen) {
+      const text = await this.text(this.spine);
+      if (gen !== this.gen) return;
+      if (text == null) {
+        this.host.onNotice('Finished reading');
+        this.stop();
+        return;
+      }
+      const segs = await this.segs(this.spine);
+      const seg = segs.find((s) => s.end > this.offset);
+      if (!seg) {
+        // End of the chapter: on to the next.
+        this.spine++;
+        this.offset = 0;
+        continue;
+      }
+      let from = Math.max(seg.start, this.offset);
+      // Never start mid-word (a page can begin partway through a hyphenated word).
+      while (from > seg.start && /[\p{L}\p{N}'’-]/u.test(text[from - 1])) from--;
+      let ok: boolean;
+      try {
+        ok = this.engine === 'native' ? await this.playDevice(seg, from, gen) : await this.playOnline(seg, from, gen);
+      } catch (e) {
+        if (gen !== this.gen) return;
+        if (this.engine === 'native') {
+          this.host.onNotice(`Read Aloud stopped: ${(e as Error).message}`);
+          this.stop();
+          return;
+        }
+        // An online voice failed: Android's voice carries on from the same word.
+        const reason = e instanceof Error ? e.message.replace(/\.$/, '') : String(e);
+        this.fellBackFrom = this.engine;
+        this.engine = 'native';
+        this.setLoading(false);
+        this.emit();
+        this.host.onNotice(`${reason} — continuing with the Android voice`);
+        continue;
+      }
+      if (!ok || gen !== this.gen) return;
+      this.offset = seg.end;
+    }
+  }
+
+  private playDevice(seg: Seg, from: number, gen: number): Promise<boolean> {
+    const speechLang = this.lang ? SPEECH_LANG[this.lang] : this.rawLang;
+    const voice = this.lang ? voiceFor(this.lang, 'native') : '';
+    const text = seg.text.slice(from - seg.start);
+    return new Promise((resolve, reject) => {
+      this.speaking = deviceSpeak(
+        text,
+        speechLang,
+        voice,
+        getPrefs().rate,
+        (s, e) => {
+          if (gen !== this.gen) return;
+          this.offset = from + s;
+          this.host.onWord(seg.spine, from + s, from + e);
+        },
+        () => resolve(gen === this.gen),
+        reject,
+      );
+    });
+  }
+
+  private fetch(seg: Seg): Promise<Synth> {
+    const k = `${this.engine}:${seg.spine}:${seg.start}:${seg.end}`;
+    if (!this.inflight.has(k)) {
+      const p = synthesize(this.engine, this.lang!, seg.text);
+      this.inflight.set(k, p);
+      p.catch(() => undefined).finally(() => setTimeout(() => this.inflight.delete(k), 60_000));
+    }
+    return this.inflight.get(k)!;
+  }
+
+  /** Fetch the passage after `seg` in the background, so it's ready when this one ends. */
+  private async prefetch(seg: Seg) {
+    const segs = await this.segs(seg.spine);
+    const i = segs.indexOf(seg);
+    let next = segs[i + 1];
+    if (!next) next = (await this.segs(seg.spine + 1))[0];
+    if (next && this.engine !== 'native') this.fetch(next).catch(() => undefined);
+  }
+
+  private async playOnline(seg: Seg, from: number, gen: number): Promise<boolean> {
+    if (!this.lang) throw new FallBack('This book’s language isn’t one the online voices are set up for');
+    this.setLoading(true);
+    const s = await this.fetch(seg);
+    if (gen !== this.gen) return false;
+    this.prefetch(seg);
+    const audio = this.audio!;
+    const url = URL.createObjectURL(s.audio);
+    try {
+      audio.src = url;
+      audio.playbackRate = getPrefs().rate;
+      await new Promise<void>((res, rej) => {
+        audio.onloadedmetadata = () => res();
+        audio.onerror = () => rej(new Error('The audio couldn’t be played'));
+      });
+      if (gen !== this.gen) return false;
+      const times = resolveTimes(s, isFinite(audio.duration) ? audio.duration : 0);
+      // Starting mid-passage (after a fallback, a pause or a speed change): from the current word.
+      const first = s.words.findIndex((w) => seg.start + w.start >= from);
+      if (first > 0) audio.currentTime = times[first];
+      this.setLoading(false);
+      if (!this.paused) await audio.play();
+      let last = -1;
+      return await new Promise<boolean>((resolve, reject) => {
+        const tick = () => {
+          if (gen !== this.gen) return resolve(false);
+          const t = audio.currentTime;
+          let i = last;
+          while (i + 1 < times.length && times[i + 1] <= t + 0.03) i++;
+          if (i !== last && i >= 0) {
+            last = i;
+            const w = s.words[i];
+            this.offset = seg.start + w.start;
+            this.host.onWord(seg.spine, seg.start + w.start, seg.start + w.end);
+          }
+          if (!audio.ended) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        audio.onended = () => resolve(gen === this.gen);
+        audio.onerror = () => reject(new Error('The audio couldn’t be played'));
+      });
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+}
+
+/** Play a short sample of a voice (from the settings). Uses the cache, and counts toward the free limits. */
+export async function previewVoice(lang: Lang, engine: EngineId, onDone: () => void): Promise<() => void> {
+  const sample = {
+    en: 'It was a bright cold day in April, and the city was just waking up.',
+    es: 'Era una mañana clara de abril, y la ciudad apenas comenzaba a despertar.',
+    pt: 'Era uma manhã clara de abril, e a cidade mal começava a acordar.',
+  }[lang];
+  if (engine === 'native') {
+    const s = deviceSpeak(sample, SPEECH_LANG[lang], voiceFor(lang, 'native'), getPrefs().rate, () => {}, onDone, () => onDone());
+    return () => s.stop();
+  }
+  let s: Synth;
+  try {
+    s = await synthesize(engine, lang, sample);
+  } catch (e) {
+    onDone();
+    throw e;
+  }
+  const a = new Audio(URL.createObjectURL(s.audio));
+  a.playbackRate = getPrefs().rate;
+  a.onended = onDone;
+  await a.play();
+  return () => {
+    a.pause();
+    onDone();
+  };
+}

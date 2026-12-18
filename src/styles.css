@@ -443,3 +443,36 @@ button:disabled { cursor: default; opacity: .45; }
 .ai-pick-title { font-weight: 600; }
 .ai-pick-help { color: var(--muted); font-size: .85rem; margin-top: 2px; }
 .ai-model-pick .seg.small button { white-space: nowrap; padding: 6px 14px; }
+
+/* ---------- Read Aloud settings ---------- */
+.tts-langs { margin-bottom: 12px; }
+.tts-engines { display: flex; flex-direction: column; gap: 8px; }
+.tts-engine { border-radius: var(--radius); background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.06); border: 2px solid transparent; }
+.tts-engine.on { border-color: var(--accent); }
+.tts-engine-pick {
+  display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 12px 14px;
+  background: none; border: 0; color: inherit; font: inherit; cursor: pointer;
+}
+.tts-engine.off .tts-engine-pick { cursor: default; }
+.tts-engine.off .tts-engine-name, .tts-engine.off .tts-engine-desc { opacity: .55; }
+.tts-radio { flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--muted); }
+.tts-engine.on .tts-radio { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
+.tts-engine-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tts-engine-name { font-weight: 600; }
+.tts-engine-desc { color: var(--ink); font-size: .9rem; }
+.tts-engine-allow { color: var(--accent); font-size: .85rem; font-weight: 600; }
+.tts-engine-usage { color: var(--muted); font-size: .8rem; }
+.tts-engine-why { color: var(--muted); font-size: .8rem; font-style: italic; }
+.tts-voice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 14px 12px 44px; }
+.tts-voice select {
+  flex: 1; min-width: 0; max-width: 100%; padding: 7px 10px; border-radius: 8px;
+  border: 1px solid var(--line, rgba(0,0,0,.15)); background: var(--bg); color: var(--ink); font: inherit; font-size: .9rem;
+}
+.tts-voice .ai-error { flex-basis: 100%; margin: 0; }
+.tts-toggle { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 0; cursor: pointer; }
+.tts-toggle input { margin-top: 4px; width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+.tts-toggle .settings-help { display: block; margin-top: 2px; }
+.tts-cloud { margin-top: 18px; }
+.tts-cloud .ai-pick-title { margin-bottom: 8px; }
+.tts-use-gemini { margin-top: 8px; }
+.tts-cache { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--muted); font-size: .85rem; }

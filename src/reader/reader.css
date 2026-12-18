@@ -801,3 +801,30 @@
   background: var(--accent); color: var(--on-accent);
 }
 .qt-copy:disabled { opacity: .35; }
+
+/* ---------- Read Aloud ---------- */
+.tts-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.tts-word { position: absolute; border-radius: 4px; background: var(--accent, #2e7d32); opacity: .28; transition: left .08s, top .08s, width .08s; }
+.bar-btn.listen.on { color: var(--accent, #2e7d32); }
+.tts-player {
+  position: absolute; left: 50%; transform: translateX(-50%); z-index: 11;
+  bottom: calc(14px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  display: flex; align-items: center; gap: 4px; padding: 6px 8px;
+  border-radius: 999px; background: color-mix(in srgb, var(--book-bg) 92%, transparent); color: var(--book-ink);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); font-family: system-ui, Roboto, sans-serif;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18), 0 0 0 1px color-mix(in srgb, var(--book-ink) 10%, transparent);
+  transition: bottom .25s ease; max-width: calc(100vw - 24px);
+}
+.tts-player.raised { bottom: calc(72px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
+.tts-btn, .tts-rate {
+  display: grid; place-items: center; min-width: 38px; height: 38px; border: 0; border-radius: 50%;
+  background: none; color: inherit; font: inherit; font-size: 15px; cursor: pointer;
+}
+.tts-btn svg { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.tts-btn.play { background: var(--accent, #2e7d32); color: #fff; width: 42px; height: 42px; }
+.tts-rate { border-radius: 999px; padding: 0 8px; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+.tts-btn:active, .tts-rate:active { background: rgba(127,127,127,.18); }
+.tts-btn.play:active { background: var(--accent, #2e7d32); opacity: .85; }
+.tts-engine-label { font-size: 12px; opacity: .65; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+.tts-spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; animation: tts-spin .8s linear infinite; }
+@keyframes tts-spin { to { transform: rotate(360deg); } }
