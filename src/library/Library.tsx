@@ -9,7 +9,9 @@ import {
   importEpub,
   removeFromCollection,
   renameCollection,
+  saveShelfOrder,
   setStatus,
+  shelfCompare,
   type BookRecord,
   type CollectionRecord,
 } from './db';
@@ -19,6 +21,7 @@ import { Icon, type IconName } from './icons';
 import { onBack } from '../native';
 import { Notebook, type OpenAt } from './Notebook';
 import { AppearanceSettings } from './AppearanceSettings';
+import { useShelfDrag } from './useShelfDrag';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
 
 type View =
@@ -29,7 +32,7 @@ type View =
   | { kind: 'collection'; id: string }
   | { kind: 'notes' }
   | { kind: 'settings' };
-type Sort = 'recent' | 'title' | 'author' | 'progress' | 'added';
+type Sort = 'recent' | 'title' | 'author' | 'progress' | 'added' | 'shelf';
 
 const BUILT_IN: { view: View; label: string; icon: IconName }[] = [
   { view: { kind: 'all' }, label: 'All Books', icon: 'books' },
@@ -43,6 +46,7 @@ const SORTS: { id: Sort; label: string }[] = [
   { id: 'author', label: 'Author' },
   { id: 'progress', label: 'Progress' },
   { id: 'added', label: 'Date Added' },
+  { id: 'shelf', label: 'Bookshelf' },
 ];
 
 const sameView = (a: View, b: View) =>
@@ -131,6 +135,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       author: (a, b) => a.author.localeCompare(b.author) || a.title.localeCompare(b.title),
       progress: (a, b) => b.progress - a.progress,
       added: (a, b) => b.addedAt - a.addedAt,
+      shelf: shelfCompare,
     };
     return list.sort(cmp[sort]);
   }, [books, view, query, sort]);
@@ -184,6 +189,33 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
 
   const onBookTap = (b: BookRecord) => (selected ? toggleSelect(b.id) : onOpen(b.id));
   const openBookMenu = (b: BookRecord, x: number, y: number) => setMenu({ type: 'book', book: b, at: { x, y } });
+
+  // ---- Bookshelf: books in the order you arrange them ----
+  /** Every book's id in shelf order */
+  const shelfIds = () => [...(books ?? [])].sort(shelfCompare).map((b) => b.id);
+  /**
+   * Save a new order for the books on screen. In a filtered view (a collection, a search) only
+   * some books are showing: the moved book goes just before the book now after it on screen
+   * (or after the one before it), and the rest of the shelf stays as it was.
+   */
+  const dropOnShelf = (visible: string[], moved: string) => {
+    const all = shelfIds().filter((id) => id !== moved);
+    const i = visible.indexOf(moved);
+    const after = visible[i + 1];
+    const before = visible[i - 1];
+    const at = after != null ? all.indexOf(after) : before != null ? all.indexOf(before) + 1 : 0;
+    all.splice(Math.max(0, at), 0, moved);
+    saveShelfOrder(all);
+  };
+  const moveOnShelf = (id: string, where: 'front' | 'end') => {
+    const all = shelfIds().filter((x) => x !== id);
+    saveShelfOrder(where === 'front' ? [id, ...all] : [...all, id]);
+  };
+  const shelf = useShelfDrag(sort === 'shelf' && !selected, shown.map((b) => b.id), dropOnShelf);
+  const ordered = shelf.order
+    ? shelf.order.map((id) => shown.find((b) => b.id === id)).filter((b): b is BookRecord => !!b)
+    : shown;
+  const ghostBook = shelf.ghost && shown.find((b) => b.id === shelf.ghost!.id);
 
   const continueBook = view.kind === 'reading' && !query && sort === 'recent' ? shown[0] : undefined;
 
@@ -378,12 +410,17 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           {books === undefined ? null : shown.length === 0 ? (
             <EmptyState view={view} query={query} onAdd={() => fileRef.current?.click()} />
           ) : (
-            <section className={layout === 'grid' ? 'grid' : 'list'}>
-              {shown.map((b) => (
+            <section
+              ref={shelf.sectionRef}
+              className={`${layout === 'grid' ? 'grid' : 'list'}${sort === 'shelf' ? ' shelf' : ''}`}
+              {...shelf.handlers}
+            >
+              {ordered.map((b) => (
                 <BookItem
                   key={b.id}
                   book={b}
                   layout={layout}
+                  lifted={shelf.ghost?.id === b.id}
                   selecting={!!selected}
                   selected={!!selected?.has(b.id)}
                   onTap={() => onBookTap(b)}
@@ -391,6 +428,15 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
                 />
               ))}
             </section>
+          )}
+          {ghostBook && shelf.ghost && (
+            <div
+              className={`shelf-ghost as-${layout}`}
+              style={{ left: shelf.ghost.x, top: shelf.ghost.y, width: shelf.ghost.width }}
+              aria-hidden="true"
+            >
+              <BookItem book={ghostBook} layout={layout} selecting={false} selected={false} onTap={() => {}} onMenu={() => {}} />
+            </div>
           )}
         </main>
       )}
@@ -465,6 +511,16 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
               Remove from “{viewTitle}”
             </MenuItem>
           )}
+          {sort === 'shelf' && (
+            <>
+              <MenuItem icon="⇤" onClick={() => (moveOnShelf(menu.book.id, 'front'), setMenu(null))}>
+                Move to Front of Shelf
+              </MenuItem>
+              <MenuItem icon="⇥" onClick={() => (moveOnShelf(menu.book.id, 'end'), setMenu(null))}>
+                Move to End of Shelf
+              </MenuItem>
+            </>
+          )}
           <MenuItem icon="◎" onClick={() => (setSelected(new Set([menu.book.id])), setMenu(null))}>
             Select
           </MenuItem>
@@ -488,7 +544,20 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       {menu?.type === 'sort' && (
         <Popover at={menu.at} onClose={() => setMenu(null)}>
           {SORTS.map((s) => (
-            <MenuItem key={s.id} icon={sort === s.id ? '✓' : ' '} onClick={() => (setSort(s.id), setMenu(null))}>
+            <MenuItem
+              key={s.id}
+              icon={sort === s.id ? '✓' : ' '}
+              onClick={() => {
+                setSort(s.id);
+                setMenu(null);
+                if (s.id === 'shelf' && sort !== 'shelf')
+                  setToast(
+                    matchMedia('(pointer: fine)').matches
+                      ? 'Drag books to arrange your shelf'
+                      : 'Press and hold a book, then drag it where you want it',
+                  );
+              }}
+            >
               {s.label}
             </MenuItem>
           ))}
@@ -594,6 +663,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
 function BookItem({
   book,
   layout,
+  lifted = false,
   selecting,
   selected,
   onTap,
@@ -601,6 +671,8 @@ function BookItem({
 }: {
   book: BookRecord;
   layout: 'grid' | 'list';
+  /** Picked up and being dragged: its place on the shelf shows as a gap */
+  lifted?: boolean;
   selecting: boolean;
   selected: boolean;
   onTap: () => void;
@@ -629,7 +701,8 @@ function BookItem({
     </button>
   );
   const common = {
-    className: `book-item as-${layout} ${selected ? 'selected' : ''} ${selecting ? 'selecting' : ''}`,
+    className: `book-item as-${layout} ${selected ? 'selected' : ''} ${selecting ? 'selecting' : ''} ${lifted ? 'lifted' : ''}`,
+    'data-id': book.id,
     onClick: onTap,
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault();

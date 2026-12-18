@@ -64,6 +64,8 @@ export interface BookRecord {
   sample?: boolean;
   /** Missing on books added before PDF support: those are EPUBs */
   format?: 'epub' | 'pdf';
+  /** Place on the shelf in the Bookshelf sort; books not yet arranged have none */
+  shelf?: number;
 }
 
 export interface FileRecord {
@@ -200,6 +202,21 @@ export async function deleteBooks(ids: string[]) {
     await db.files.bulkDelete(ids);
     await db.annotations.where('bookId').anyOf(ids).delete();
     await db.translations.where('bookId').anyOf(ids).delete();
+  });
+}
+
+// ---------- Bookshelf order ----------
+
+/**
+ * The order of the Bookshelf sort: books in the places they were put, with books not yet
+ * arranged (new ones) at the front, newest first.
+ */
+export const shelfCompare = (a: BookRecord, b: BookRecord) => (a.shelf ?? -1) - (b.shelf ?? -1) || b.addedAt - a.addedAt;
+
+/** Save the whole library's shelf order (every book id, front to back). */
+export async function saveShelfOrder(ids: string[]) {
+  await db.transaction('rw', db.books, async () => {
+    await Promise.all(ids.map((id, i) => db.books.update(id, { shelf: i })));
   });
 }
 

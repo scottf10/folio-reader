@@ -412,3 +412,17 @@ button:disabled { cursor: default; opacity: .45; }
 .tp-books span { width: 15px; height: 20px; border-radius: 2px; background: color-mix(in srgb, var(--p-accent) 55%, var(--p-muted)); }
 .tp-books span:nth-child(2) { background: color-mix(in srgb, var(--p-ink) 55%, var(--p-panel)); }
 .tp-books span:nth-child(3) { background: color-mix(in srgb, var(--p-ok, var(--p-accent)) 30%, var(--p-line)); }
+
+/* ---------- Bookshelf: arranging books by drag and drop ---------- */
+.library img { -webkit-user-drag: none; }
+.shelf .book-item { touch-action: pan-y; }
+.book-item.lifted { opacity: .25; }
+.book-item.lifted .cover { transform: none; }
+.shelf-ghost {
+  position: fixed; z-index: 60; pointer-events: none;
+  transform: scale(1.06) rotate(-1.5deg); transform-origin: center;
+  filter: drop-shadow(0 14px 24px rgba(0,0,0,.28));
+}
+.shelf-ghost.as-list { background: var(--card); border-radius: var(--radius); transform: scale(1.02); }
+.shelf-ghost .book-item.as-list { border-bottom: 0; }
+.shelf-ghost .more { visibility: hidden; }
