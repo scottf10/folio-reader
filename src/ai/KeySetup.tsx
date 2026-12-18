@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { KEY_PAGE, forgetKey, modelLabel, saveKey, useGemini } from './gemini';
+import { KEY_PAGE, forgetKey, modelLabel, saveKey, setTranslateModel, useGemini } from './gemini';
 
 /** Connect a Gemini API key: how to get one, a field to paste it, and the connected state. */
 export function KeySetup({ compact = false }: { compact?: boolean }) {
@@ -76,10 +76,42 @@ export function AiSettings() {
         translate it into Spanish, Portuguese or English, or answer your own questions about it. It uses your own free Gemini API key.
       </p>
       <KeySetup />
+      <TranslateModelPicker />
       <p className="settings-help small">
         Your key stays on this device. The passages you ask about are sent to Google to answer. Google’s free tier has
         usage limits, and Google may use free-tier requests to improve its products.
       </p>
     </section>
+  );
+}
+
+/** Which Gemini model translates (the Translate card and the Context sheet's translate buttons). */
+function TranslateModelPicker() {
+  const { translateModel } = useGemini();
+  return (
+    <div className="ai-model-pick">
+      <div>
+        <div className="ai-pick-title">Translation model</div>
+        <div className="ai-pick-help">
+          {translateModel === 'lite'
+            ? 'Flash-Lite: many more free translations a day (about 500).'
+            : 'Flash: richer translations, but only about 20 free requests a day, shared with Context.'}{' '}
+          If Gemini can’t translate (no internet, or the daily limit is reached), the built-in translator takes over.
+        </div>
+      </div>
+      <div className="seg small" role="radiogroup" aria-label="Translation model">
+        {(['lite', 'flash'] as const).map((m) => (
+          <button
+            key={m}
+            role="radio"
+            aria-checked={translateModel === m}
+            className={translateModel === m ? 'on' : ''}
+            onClick={() => setTranslateModel(m)}
+          >
+            {m === 'lite' ? 'Flash-Lite' : 'Flash'}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }

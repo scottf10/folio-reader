@@ -17,7 +17,8 @@ import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selectio
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { onBack, setBarsForBackground, setImmersive, shareText } from '../native';
 import { bookLang, canTranslate, langNative, translateChapter, type Lang } from '../translate/translator';
-import { TranslateSheet } from '../translate/TranslateSheet';
+import { QuickTranslate } from '../translate/QuickTranslate';
+import { useGemini } from '../ai/gemini';
 import { AskSheet, type AskContext } from '../ai/AskSheet';
 import { BookTranslatePanel, stopBookTranslation } from '../translate/BookTranslatePanel';
 import { constrain, curlGeometry, easeInOut, easeOut, type Pt } from './curl';
@@ -256,7 +257,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   // ---- Chrome & panels ----
   const [chrome, setChrome] = useState(true);
   const [panel, setPanel] = useState<'none' | 'toc' | 'settings' | 'translate'>('none');
-  const [translating, setTranslating] = useState<string | null>(null);
+  /** Quick translation card: the passage, and where it was on screen */
+  const [translating, setTranslating] = useState<{ text: string; rects: Rect[] } | null>(null);
+  const { key: aiKey } = useGemini();
+  /** The book's language for the built-in translator (null if it doesn't know it) */
+  const quickFrom: Lang | null = book.language ? bookLang(book.language) : 'en';
   /** Asking AI about a passage: what's sent, and the highlight the answer can be saved to */
   const [asking, setAsking] = useState<{ context: AskContext; sel?: Sel } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -1177,8 +1182,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           underline={editing?.style === 'underline'}
           hasNote={!!editing?.note}
           annotate={!viewLang}
-          onTranslate={srcLang && !viewLang ? () => {
-            setTranslating(editing?.text ?? textIn(sel.spine)(sel.start, sel.end));
+          onTranslate={!viewLang && (aiKey || srcLang) ? () => {
+            setTranslating({ text: editing?.text ?? textIn(sel.spine)(sel.start, sel.end), rects: selRects });
             clearSel();
           } : undefined}
           onAsk={() => askAbout(sel)}
@@ -1302,10 +1307,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           onClose={() => setAsking(null)}
         />
       )}
-      {translating && srcLang && (
-        <TranslateSheet
-          text={translating}
-          from={srcLang}
+      {translating && (
+        <QuickTranslate
+          text={translating.text}
+          rects={translating.rects}
+          from={quickFrom}
           onCopy={(t) => {
             copyText(t);
             setTranslating(null);

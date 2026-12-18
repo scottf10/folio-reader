@@ -134,14 +134,14 @@ export function SelectionMenu(p: MenuProps) {
             </>
           )}
           <button className="act" onClick={p.onCopy}>Copy</button>
+          <span className="sep" />
+          <button className="act" onClick={p.onAsk}>Context</button>
           {p.onTranslate && (
             <>
               <span className="sep" />
               <button className="act" onClick={p.onTranslate}>Translate</button>
             </>
           )}
-          <span className="sep" />
-          <button className="act" onClick={p.onAsk}>Context</button>
           <span className="sep" />
           <button className="act" onClick={p.onShare}>Share</button>
         </>
@@ -171,14 +171,14 @@ export function SelectionMenu(p: MenuProps) {
           <button className={`icon ${p.hasNote ? 'has' : ''}`} aria-label={p.hasNote ? 'Edit note' : 'Add note'} onClick={p.onNote}>
             <NoteIcon />
           </button>
+          <button className="icon" aria-label="Context" onClick={p.onAsk}>
+            <SparkIcon />
+          </button>
           {p.onTranslate && (
             <button className="icon" aria-label="Translate" onClick={p.onTranslate}>
               <TranslateGlyph />
             </button>
           )}
-          <button className="icon" aria-label="Context" onClick={p.onAsk}>
-            <SparkIcon />
-          </button>
           <button className="icon" aria-label="Share" onClick={p.onShare}>
             <ShareIcon />
           </button>

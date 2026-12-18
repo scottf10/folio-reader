@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Book } from '../epub/parse';
-import { DownloadNeeded } from './TranslateSheet';
+import { DownloadNeeded } from './QuickTranslate';
 import {
   LANGS,
   deleteTranslations,

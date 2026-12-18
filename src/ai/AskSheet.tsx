@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AiError, ask, useGemini, type Turn } from './gemini';
+import { AiError, ask, translateWithLite, useGemini, type Turn } from './gemini';
 import { KeySetup } from './KeySetup';
 
 export interface AskContext {
@@ -69,7 +69,7 @@ export function AskSheet({
     endRef.current?.scrollIntoView({ block: 'nearest' });
   }, [qa.length, last?.done]);
 
-  const send = async (question: string, label?: string) => {
+  const send = async (question: string, label?: string, lite = false) => {
     if (busy || !question.trim()) return;
     // The whole conversation so far: the first question carries the passage.
     const turns: Turn[] = [];
@@ -87,7 +87,7 @@ export function AskSheet({
     const update = (patch: Partial<(typeof qa)[number]>) =>
       setQa((cur) => cur.map((x, j) => (j === i ? { ...x, ...patch } : x)));
     try {
-      const answer = await ask(system(context), turns, (soFar) => update({ a: soFar }), ctl.signal);
+      const answer = await ask(system(context), turns, (soFar) => update({ a: soFar }), ctl.signal, { lite });
       update({ a: answer, done: true });
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
@@ -137,7 +137,7 @@ export function AskSheet({
               </button>
               <span className="ai-group">Translate</span>
               {TRANSLATIONS.filter((t) => !context.language?.toLowerCase().startsWith(t.code)).map((t) => (
-                <button key={t.code} disabled={busy} onClick={() => send(translateQuestion(t.into), `Translate into ${t.label}`)}>
+                <button key={t.code} disabled={busy} onClick={() => send(translateQuestion(t.into), `Translate into ${t.label}`, translateWithLite())}>
                   {t.label}
                 </button>
               ))}

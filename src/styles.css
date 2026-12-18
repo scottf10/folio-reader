@@ -439,3 +439,7 @@ button:disabled { cursor: default; opacity: .45; }
 .ai-ok { color: var(--ok); font-weight: 600; }
 .ai-model { color: var(--muted); font-size: .88rem; flex: 1; }
 .btn.small { padding: 6px 14px; font-size: .88rem; }
+.ai-model-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 14px; }
+.ai-pick-title { font-weight: 600; }
+.ai-pick-help { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+.ai-model-pick .seg.small button { white-space: nowrap; padding: 6px 14px; }
