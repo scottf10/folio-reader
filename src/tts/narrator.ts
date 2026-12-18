@@ -19,8 +19,8 @@ import { SPEECH_LANG, engineInfo, getPrefs, overFreeLimit, recordUse, voiceFor, 
 export interface NarratorHost {
   /** A chapter's plain text, offsets matching the reader's (null past the end of the book) */
   chapterText(spine: number): Promise<string | null>;
-  /** The word being spoken (start === -1: none) */
-  onWord(spine: number, start: number, end: number): void;
+  /** The word being spoken, and the sentence it's in (start === -1: none) */
+  onWord(spine: number, start: number, end: number, sentenceStart: number, sentenceEnd: number): void;
   onState(s: NarratorState): void;
   onNotice(msg: string): void;
 }
@@ -188,7 +188,7 @@ export class Narrator {
     this.active = false;
     this.paused = false;
     this.loading = false;
-    this.host.onWord(-1, -1, -1);
+    this.host.onWord(-1, -1, -1, -1, -1);
     this.emit();
   }
 
@@ -222,6 +222,29 @@ export class Narrator {
   /** A passage's language: its own when it's clearly another (a quotation), else the book's. */
   private langOf(seg: Seg): Lang | null {
     return (seg.text.length > 60 ? detectLang(seg.text) : null) ?? this.bookLang;
+  }
+
+  /** Sentence boundaries of each passage (chapter offsets), for highlighting the sentence being read */
+  private sentences = new WeakMap<Seg, number[]>();
+  private say(seg: Seg, start: number, end: number) {
+    let b = this.sentences.get(seg);
+    if (!b) {
+      b = [seg.start];
+      const re = /[.!?…]+["'”’)\]]*\s+|\n+/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(seg.text))) {
+        const at = seg.start + m.index + m[0].length;
+        if (at < seg.end && at > b[b.length - 1]) b.push(at);
+      }
+      b.push(seg.end);
+      this.sentences.set(seg, b);
+    }
+    let i = 0;
+    while (i + 1 < b.length - 1 && b[i + 1] <= start) i++;
+    // The sentence, without the spaces after it
+    let sEnd = b[i + 1];
+    while (sEnd > b[i] && /\s/.test(seg.text[sEnd - 1 - seg.start] ?? '')) sEnd--;
+    this.host.onWord(seg.spine, start, end, b[i], sEnd);
   }
 
   private halt() {
@@ -329,7 +352,7 @@ export class Narrator {
         (s, e) => {
           if (gen !== this.gen) return;
           this.offset = from + s;
-          this.host.onWord(seg.spine, from + s, from + e);
+          this.say(seg, from + s, from + e);
         },
         () => resolve(gen === this.gen),
         reject,
@@ -391,7 +414,7 @@ export class Narrator {
             last = i;
             const w = s.words[i];
             this.offset = seg.start + w.start;
-            this.host.onWord(seg.spine, seg.start + w.start, seg.start + w.end);
+            this.say(seg, seg.start + w.start, seg.start + w.end);
           }
           if (!audio.ended) requestAnimationFrame(tick);
         };

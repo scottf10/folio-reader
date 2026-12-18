@@ -993,8 +993,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   // ---- Read Aloud ----
   const narrator = useRef<Narrator | null>(null);
   const [tts, setTts] = useState<NarratorState | null>(null);
-  const [ttsWord, setTtsWord] = useState<{ spine: number; start: number; end: number } | null>(null);
-  const [ttsRects, setTtsRects] = useState<Rect[]>([]);
+  const [ttsWord, setTtsWord] = useState<{ spine: number; start: number; end: number; sStart: number; sEnd: number } | null>(null);
+  /** On screen: the sentence being read (one bar per line), the word, and whether the word moved to another line */
+  const [ttsRects, setTtsRects] = useState<{ lines: Rect[]; word: Rect[]; jump: boolean }>({ lines: [], word: [], jump: false });
   const [ttsRate, setTtsRate] = useState(() => getPrefs().rate);
   const ensureRef = useRef(ensure);
   ensureRef.current = ensure;
@@ -1008,7 +1009,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         t.innerHTML = cl.html;
         return fullText(indexText(t.content));
       },
-      onWord: (spine, start, end) => setTtsWord(start < 0 ? null : { spine, start, end }),
+      onWord: (spine, start, end, sStart, sEnd) => setTtsWord(start < 0 ? null : { spine, start, end, sStart, sEnd }),
       onState: (s) => setTts(s.active ? s : null),
       onNotice: (m) => setToast(m),
     });
@@ -1064,21 +1065,41 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsWord]);
-  // The spoken word's rectangles, from the page on screen.
+  // Where the sentence and word being read are, from the page on screen.
   useLayoutEffect(() => {
     const roots = ttsWord && !turn ? rootsFor(ttsWord.spine) : [];
-    if (!ttsWord || !roots.length) return setTtsRects([]);
-    const rects: Rect[] = [];
+    if (!ttsWord || !roots.length) return setTtsRects({ lines: [], word: [], jump: false });
+    const word: Rect[] = [];
+    const parts: Rect[] = [];
     for (const root of roots) {
       const win = root.parentElement!.getBoundingClientRect();
-      const r = rangeFor(indexText(root), ttsWord.start, ttsWord.end);
-      if (!r) continue;
-      for (const c of Array.from(r.getClientRects())) {
-        if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
-        rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+      const idx = indexText(root);
+      const collect = (start: number, end: number, out: Rect[]) => {
+        const r = rangeFor(idx, start, end);
+        if (!r) return;
+        for (const c of Array.from(r.getClientRects())) {
+          if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
+          out.push({ x: Math.max(c.left, win.left), y: c.top, w: Math.min(c.right, win.right) - Math.max(c.left, win.left), h: c.height });
+        }
+      };
+      collect(ttsWord.start, ttsWord.end, word);
+      collect(ttsWord.sStart, ttsWord.sEnd, parts);
+    }
+    // One smooth bar per line of the sentence (a line can come back in several pieces).
+    const lines: Rect[] = [];
+    for (const r of parts.sort((a, b) => a.y - b.y || a.x - b.x)) {
+      const l = lines.find((x) => Math.abs(x.y + x.h / 2 - (r.y + r.h / 2)) < Math.min(x.h, r.h) / 2 && r.x <= x.x + x.w + 40 && r.x + r.w >= x.x - 40);
+      if (!l) lines.push({ ...r });
+      else {
+        const right = Math.max(l.x + l.w, r.x + r.w);
+        const bottom = Math.max(l.y + l.h, r.y + r.h);
+        l.x = Math.min(l.x, r.x);
+        l.y = Math.min(l.y, r.y);
+        l.w = right - l.x;
+        l.h = bottom - l.y;
       }
     }
-    setTtsRects(rects);
+    setTtsRects((prev) => ({ lines, word, jump: !prev.word[0] || !word[0] || Math.abs(prev.word[0].y - word[0].y) > 2 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsWord, page, loc.spine, layout, turn, cur]);
 
@@ -1284,10 +1305,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
           </div>
         )}
         {sel && !sel.editId && !turn && <SelectionLayer rects={selRects} dragging={!selDone} />}
-        {tts && ttsRects.length > 0 && (
-          <div className="tts-layer" aria-hidden="true">
-            {ttsRects.map((r, i) => (
-              <div key={i} className="tts-word" style={{ left: r.x - 2, top: r.y, width: r.w + 4, height: r.h }} />
+        {tts && ttsRects.lines.length + ttsRects.word.length > 0 && (
+          <div className={`tts-layer${ttsRects.jump ? ' jump' : ''}`} aria-hidden="true">
+            <div key={ttsWord?.sStart} className="tts-lines">
+              {ttsRects.lines.map((r, i) => (
+                <div key={i} className="tts-line" style={{ left: r.x - 3, top: r.y - 4, width: r.w + 6, height: r.h + 8 }} />
+              ))}
+            </div>
+            {ttsRects.word.map((r, i) => (
+              <div key={`w${i}`} className="tts-word" style={{ left: r.x - 2, top: r.y, width: r.w + 4, height: r.h }} />
             ))}
           </div>
         )}

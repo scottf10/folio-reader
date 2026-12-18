@@ -809,7 +809,20 @@
 
 /* ---------- Read Aloud ---------- */
 .tts-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
-.tts-word { position: absolute; border-radius: 4px; background: var(--accent, #2e7d32); opacity: .28; transition: left .08s, top .08s, width .08s; }
+/* The sentence being read: a soft band on each of its lines */
+/* (tinted as one group, so where two lines' bands meet they don't show a darker seam) */
+.tts-lines { position: absolute; inset: 0; opacity: .1; animation: tts-lines-in .3s ease; }
+.tts-line { position: absolute; border-radius: 6px; background: var(--accent, #2e7d32); }
+@keyframes tts-lines-in { from { opacity: 0; } }
+/* The word being read: glides along the line from word to word */
+.tts-word {
+  position: absolute; border-radius: 5px; background: var(--accent, #2e7d32); opacity: .3;
+  transition: left .16s ease-out, width .16s ease-out, top .16s ease-out, height .16s ease-out;
+}
+/* Onto a new line: jump there instead of sliding across the page */
+.tts-layer.jump .tts-word { transition: none; animation: tts-in .18s ease; }
+@keyframes tts-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .tts-word, .tts-lines { transition: none; animation: none; } }
 .bar-btn.listen.on { color: var(--accent, #2e7d32); }
 .tts-player {
   position: absolute; left: 50%; transform: translateX(-50%); z-index: 11;
