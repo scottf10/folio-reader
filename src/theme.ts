@@ -37,16 +37,16 @@ const SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, 
 export const APP_THEMES = {
   folio: {
     label: 'Folio',
-    blurb: 'Warm paper and terracotta',
+    blurb: 'Crisp white and leaf green',
     heading: "Georgia, 'Times New Roman', serif",
     radius: 16,
     light: {
-      bg: '#f7f4ee', panel: '#efeae1', card: '#fffdf9', ink: '#1f1b16', muted: '#786f64',
-      accent: '#c2552d', onAccent: '#ffffff', accentSoft: '#f3dcd1', line: '#e0d9cc', danger: '#c0392b', ok: '#2f7d4f',
+      bg: '#ffffff', panel: '#f2f7f3', card: '#ffffff', ink: '#16201a', muted: '#647068',
+      accent: '#2d6a3e', onAccent: '#ffffff', accentSoft: '#e0eee3', line: '#dde7df', danger: '#c0392b', ok: '#2f7d4f',
     },
     dark: {
-      bg: '#1a1816', panel: '#23201d', card: '#2a2622', ink: '#f1ece4', muted: '#a39a8e',
-      accent: '#d9693f', onAccent: '#ffffff', accentSoft: '#4a2a1d', line: '#34302b', danger: '#e2584a', ok: '#5cb682',
+      bg: '#0f1511', panel: '#151d17', card: '#1b241e', ink: '#ecf2ed', muted: '#93a297',
+      accent: '#5fb877', onAccent: '#0b1a10', accentSoft: '#1d3a26', line: '#26312a', danger: '#e2584a', ok: '#5cb682',
     },
   },
   clean: {

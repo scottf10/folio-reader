@@ -1,14 +1,14 @@
 :root {
   /* No gray flash over whatever is tapped (Android's default for anything that listens for taps) */
   -webkit-tap-highlight-color: transparent;
-  --bg: #f7f4ee;
-  --panel: #efeae1;
-  --card: #fffdf9;
-  --ink: #1f1b16;
-  --muted: #786f64;
-  --accent: #c2552d;
-  --accent-soft: #f3dcd1;
-  --line: #e0d9cc;
+  --bg: #ffffff;
+  --panel: #f2f7f3;
+  --card: #ffffff;
+  --ink: #16201a;
+  --muted: #647068;
+  --accent: #2d6a3e;
+  --accent-soft: #e0eee3;
+  --line: #dde7df;
   --danger: #c0392b;
   /* The values above are the Folio theme in light; src/theme.ts sets the chosen theme's. */
   --on-accent: #fff;
