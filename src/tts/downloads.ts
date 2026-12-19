@@ -415,10 +415,13 @@ async function run(track: string, signal: AbortSignal) {
       };
       await Promise.all(Array.from({ length: parallel }, worker));
       if (signal.aborted) return;
-      await recordChapter(track, spine, doneHere, items.length);
+      await recordChapter(track, spine, doneHere, items.length, findChapterLabel(book.toc, spine) ?? undefined);
       patch(track, { finished: [...(jobFor(track)?.finished ?? []), spine] });
     }
     patch(track, { status: 'done', message: undefined });
+    await db.audioTracks.update(track, (t) => {
+      if (t.wholeBook) t.complete = true;
+    });
   } catch (e) {
     if (e instanceof Paused) {
       patch(track, { status: 'paused', message: e.message });
@@ -433,9 +436,10 @@ async function run(track: string, signal: AbortSignal) {
 
 class Paused extends Error {}
 
-async function recordChapter(track: string, spine: number, done: number, total: number) {
+async function recordChapter(track: string, spine: number, done: number, total: number, label?: string) {
   await db.audioTracks.update(track, (t) => {
     t.saved = { ...(t.saved ?? {}), [spine]: { done, total } };
+    if (label) t.labels = { ...(t.labels ?? {}), [spine]: label };
   });
   await refreshTrackSize(track);
 }
@@ -472,6 +476,7 @@ export async function deleteNarration(track: string, spine?: number) {
         delete saved[spine];
         t.saved = saved;
         t.wholeBook = false;
+        t.complete = false;
       });
   });
   if (spine != null) await refreshTrackSize(track);
@@ -519,5 +524,22 @@ export async function chapterList(bookId: string): Promise<{ spine: number; labe
     return book.spine.map((_, i) => ({ spine: i, label: findChapterLabel(book.toc, i) ?? `Section ${i + 1}` }));
   } finally {
     book.close();
+  }
+}
+
+/** Chapter names for narration saved before they were recorded (shown in the library). */
+export async function backfillLabels() {
+  const tracks = (await db.audioTracks.where('kind').equals('narration').toArray()).filter((t) =>
+    Object.keys(t.saved ?? {}).some((k) => !t.labels?.[Number(k)]),
+  );
+  for (const t of tracks) {
+    try {
+      const list = await chapterList(t.bookId);
+      const labels: Record<number, string> = {};
+      for (const c of list) if (t.saved?.[c.spine]) labels[c.spine] = c.label;
+      await db.audioTracks.update(t.id, { labels: { ...labels, ...(t.labels ?? {}) } });
+    } catch {
+      // the book can't be opened: leave it
+    }
   }
 }

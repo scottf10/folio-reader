@@ -26,7 +26,20 @@ import { AiSettings } from '../ai/KeySetup';
 import { ReadAloudSettings } from '../tts/ReadAloudSettings';
 import { DiagnosticsSettings } from '../diag/DiagnosticsSettings';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
-import { FILTERS, assetsOf, hasText, passes, savedChapters, useLibraryAssets, type BookAssets, type Filter } from './assets';
+import {
+  FILTERS,
+  assetsOf,
+  hasPartialNarration,
+  hasText,
+  isWholeNarration,
+  passes,
+  savedChapters,
+  savedSpines,
+  useLibraryAssets,
+  type BookAssets,
+  type Filter,
+} from './assets';
+import { DownloadedChapters } from './DownloadedChapters';
 import { fmtBytes, fmtDuration } from './format';
 import { EditDetails } from './EditDetails';
 import { StorageSettings } from './StorageSettings';
@@ -86,7 +99,8 @@ type Modal =
   | { type: 'pickCollection'; ids: string[] }
   | { type: 'importAudio'; files: File[]; attachTo?: string }
   | { type: 'details'; book: BookRecord }
-  | { type: 'narration'; bookId: string };
+  | { type: 'narration'; bookId: string }
+  | { type: 'chapters'; book: BookRecord };
 
 export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, listen?: boolean) => void }) {
   const books = useLiveQuery(() => db.books.toArray(), []);
@@ -227,7 +241,24 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, 
       setToast(e instanceof Error ? e.message : String(e));
     }
   };
-  const onBookTap = (b: BookRecord) => (selected ? toggleSelect(b.id) : hasText(b) ? onOpen(b.id) : listen(b));
+  const onBookTap = (b: BookRecord) => {
+    if (selected) return toggleSelect(b.id);
+    const a = assetsOf(assets, b.id);
+    // Offline: a partly narrated book asks which downloaded chapter to listen to.
+    if (filter === 'offline' && hasPartialNarration(a)) return setModal({ type: 'chapters', book: b });
+    // Audiobooks and Offline are for listening: play the audiobook, or read the narrated book aloud.
+    if ((filter === 'audio' || filter === 'offline') && a.imported.length) return listen(b);
+    if ((filter === 'audio' || filter === 'offline') && a.narration.some(isWholeNarration)) return onOpen(b.id, undefined, true);
+    return hasText(b) ? onOpen(b.id) : listen(b);
+  };
+  /** Open a book at a chapter with saved narration and read it aloud (in the text it was saved for). */
+  const listenToChapter = (bookId: string, spine: number, edition: string | undefined) => {
+    const key = `folio.readIn.${bookId}`;
+    if (edition) localStorage.setItem(key, edition);
+    else localStorage.removeItem(key);
+    setModal(null);
+    onOpen(bookId, { spine, offset: 0 }, true);
+  };
   const openBookMenu = (b: BookRecord, x: number, y: number) => setMenu({ type: 'book', book: b, at: { x, y } });
 
   // ---- Bookshelf: books in the order you arrange them ----
@@ -589,6 +620,11 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, 
               {assetsOf(assets, menu.book.id).imported.length ? 'Listen to Audiobook' : 'Listen (Read Aloud)'}
             </MenuItem>
           )}
+          {assetsOf(assets, menu.book.id).narration.some((t) => savedChapters(t) > 0) && (
+            <MenuItem icon="▶" onClick={() => (setModal({ type: 'chapters', book: menu.book }), setMenu(null))}>
+              Downloaded Chapters…
+            </MenuItem>
+          )}
           {hasText(menu.book) && (
             <MenuItem icon="⤓" onClick={() => (setModal({ type: 'narration', bookId: menu.book.id }), setMenu(null))}>
               Download Narration…
@@ -807,6 +843,19 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, 
         />
       )}
 
+      {modal?.type === 'chapters' && (
+        <DownloadedChapters
+          book={modal.book}
+          assets={assetsOf(assets, modal.book.id)}
+          onChapter={(spine, edition) => listenToChapter(modal.book.id, spine, edition)}
+          onContinue={() => (setModal(null), onOpen(modal.book.id))}
+          onAudiobook={
+            assetsOf(assets, modal.book.id).imported.length ? () => (setModal(null), listen(modal.book)) : undefined
+          }
+          onClose={() => setModal(null)}
+        />
+      )}
+
       <PlayerLayer onRead={(id) => onOpen(id)} />
 
       {dragging && <div className="drop-hint">Drop EPUB, PDF or audio files to add them</div>}
@@ -845,9 +894,18 @@ function detailLine(book: BookRecord, a: BookAssets): string {
     const what = hasText(book) ? 'With audiobook' : (imp.files?.[0]?.name.match(/\.(\w+)$/)?.[1]?.toUpperCase() ?? 'Audiobook');
     bits.push(`${what} · ${fmtDuration(imp.duration ?? 0)}${imp.narrator ? ` · ${imp.narrator}` : ''} · ${fmtBytes(imp.size)}`);
   }
-  for (const t of a.narration) {
-    const n = Object.keys(t.saved ?? {}).length;
-    bits.push(`AI narration · ${t.wholeBook ? 'whole book' : `${n} chapter${n === 1 ? '' : 's'}`} · ${fmtBytes(t.size)}`);
+  // AI narration: every saved voice together, naming the chapters unless it's the whole book.
+  const spines = [...new Set(a.narration.flatMap(savedSpines))].sort((x, y) => x - y);
+  if (spines.length) {
+    const name = (s: number) =>
+      (a.narration.find((t) => t.labels?.[s])?.labels?.[s] ?? `Section ${s + 1}`).replace(/[.:;,]+$/, '');
+    const names = spines.map(name);
+    const which = a.narration.some(isWholeNarration)
+      ? 'whole book'
+      : names.length <= 2
+        ? names.join(', ')
+        : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
+    bits.push(`AI narration · ${which} · ${fmtBytes(a.narration.reduce((n, t) => n + t.size, 0))}`);
   }
   if (a.translations.length) bits.push(a.translations.map(langName).join(', '));
   if (!bits.length && hasText(book)) bits.push(book.format === 'pdf' ? 'PDF' : 'EPUB');

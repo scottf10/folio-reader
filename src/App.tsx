@@ -8,6 +8,7 @@ import { useAppTheme } from './theme';
 import { installBackButton, listenForOpenedFiles, setBarsForBackground, setImmersive } from './native';
 import Reader from './reader/Reader';
 import { cleanOrphans } from './audio/importAudio';
+import { backfillLabels } from './tts/downloads';
 
 interface OpenBook {
   record: BookRecord;
@@ -43,7 +44,10 @@ export default function App() {
   useEffect(() => {
     seedSamples();
     // Storage left over by interrupted imports or deleted books.
-    setTimeout(() => cleanOrphans().catch(() => undefined), 4000);
+    setTimeout(() => {
+      cleanOrphans().catch(() => undefined);
+      backfillLabels().catch(() => undefined);
+    }, 4000);
     installBackButton();
   }, []);
 

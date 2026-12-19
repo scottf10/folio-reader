@@ -2,7 +2,7 @@ import type { Lang } from '../translate/translator';
 import { detectLang } from '../translate/detect';
 import { pcmToWav, resolveTimes, type Synth } from './audio';
 import { isNative } from '../native';
-import { audioId, getAudio, putAudio, type AudioOrigin } from './cache';
+import { audioId, getAudio, hasAudio, noteVoice, putAudio, type AudioOrigin } from './cache';
 import { compressSpeech } from './opus';
 import { cloudKey, cloudSynth } from './cloud';
 import { deviceSpeak, type Speaking } from './device';
@@ -20,8 +20,8 @@ import { SPEECH_LANG, engineInfo, getPrefs, overFreeLimit, recordUse, voiceFor, 
 export interface NarratorHost {
   /** The library entry being read (spoken audio is noted against it, so it can be saved later) */
   bookId?: string;
-  /** Saved narration for this book: its voice is used for its language, so the saved audio plays */
-  savedVoice?(): { lang: Lang; engine: EngineId; voice: string } | null;
+  /** Voices with audio stored for this book (saved narration, cache): stored audio plays first */
+  sources?(): StoredVoice[];
   /** A chapter's plain text, offsets matching the reader's (null past the end of the book) */
   chapterText(spine: number): Promise<string | null>;
   /** The word being spoken, and the sentence it's in (start === -1: none) */
@@ -41,6 +41,19 @@ export interface NarratorState {
   /** The online voice that failed, when Android's voice took over */
   fellBackFrom?: EngineId;
 }
+
+export interface StoredVoice {
+  engine: EngineId;
+  voice: string;
+  lang: Lang;
+}
+
+/** Online voices from best to plainest: stored audio in a better voice is played first. */
+export const QUALITY: EngineId[] = ['gemini-flash', 'gemini-lite', 'chirp3', 'standard'];
+export const qualityRank = (e: EngineId) => {
+  const i = QUALITY.indexOf(e);
+  return i < 0 ? QUALITY.length : i;
+};
 
 export interface Seg {
   spine: number;
@@ -126,6 +139,7 @@ export async function synthesize(
     s = { ...s, audio: await compressSpeech(s.audio) };
   }
   await putAudio(id, s, origin, track);
+  if (origin) noteVoice(origin.bookId, { engine, voice, lang });
   return s;
 }
 
@@ -143,6 +157,11 @@ export class Narrator {
   private audio: HTMLAudioElement | null = null;
   private texts = new Map<number, Promise<string | null>>();
   private segCache = new Map<string, Seg[]>();
+  /** The voice of the passage playing, when it isn't the one in Settings (stored audio in another voice) */
+  private voice: string | undefined;
+  /** Playing stored audio now; stored voices that wouldn't play are skipped after that */
+  private fromStore = false;
+  private badStore = new Set<string>();
   private inflight = new Map<string, Promise<Synth>>();
   /** The book's language, and the language of the passage being read (a quotation can differ) */
   private bookLang: Lang | null = null;
@@ -314,13 +333,21 @@ export class Narrator {
   /** The engine for a language: the one chosen in Settings, or Android's after a fallback. */
   private engineFor(l: Lang | null): EngineId {
     if (this.fellBackFrom || !l) return 'native';
-    const saved = this.host.savedVoice?.();
-    return saved && saved.lang === l ? saved.engine : getPrefs().langs[l].engine;
+    return getPrefs().langs[l].engine;
   }
-  /** The voice for a language and engine: the saved narration's, when it matches */
-  private voiceFor(l: Lang, engine: EngineId): string | undefined {
-    const saved = this.host.savedVoice?.();
-    return saved && saved.lang === l && saved.engine === engine ? saved.voice : undefined;
+  /**
+   * Audio already on the device for this point of the book, in the best voice that has it
+   * (saved narration or cache): it plays free and offline. Null: use the voice in Settings.
+   */
+  private async storedAt(spine: number, offset: number): Promise<(StoredVoice & { seg: Seg }) | null> {
+    const srcs = [...(this.host.sources?.() ?? [])].sort((a, b) => qualityRank(a.engine) - qualityRank(b.engine));
+    for (const src of srcs) {
+      if (src.engine === 'native' || this.badStore.has(src.engine)) continue;
+      const seg = (await this.segs(spine, passageLength(src.engine))).find((x) => x.end > offset);
+      if (!seg || this.langOf(seg) !== src.lang) continue;
+      if (await hasAudio(await passageId(src.engine, src.voice, src.lang, seg.text))) return { ...src, seg };
+    }
+    return null;
   }
   /** A passage's language: its own when it's clearly another (a quotation), else the book's. */
   private langOf(seg: Seg): Lang | null {
@@ -365,8 +392,7 @@ export class Narrator {
     return this.texts.get(spine)!;
   }
 
-  private async segs(spine: number): Promise<Seg[]> {
-    const max = this.segMax;
+  private async segs(spine: number, max = this.segMax): Promise<Seg[]> {
     const k = `${spine}:${max}`;
     if (!this.segCache.has(k)) {
       const t = await this.text(spine);
@@ -398,8 +424,12 @@ export class Narrator {
         this.stop();
         return;
       }
-      let seg = segs.find((s) => s.end > this.offset);
-      if (seg && until && seg.end > until.offset)
+      // Audio already stored here plays first (best voice first); else the voice in Settings.
+      let stored = await this.storedAt(this.spine, this.offset);
+      if (gen !== this.gen) return;
+      if (stored && until && stored.seg.end > until.offset) stored = null;
+      let seg = stored?.seg ?? segs.find((s) => s.end > this.offset);
+      if (seg && !stored && until && seg.end > until.offset)
         seg = { ...seg, end: until.offset, text: text.slice(seg.start, until.offset) };
       if (!seg) {
         // End of the chapter: on to the next.
@@ -411,8 +441,10 @@ export class Narrator {
       // Never start mid-word (a page can begin partway through a hyphenated word).
       while (from > seg.start && /[\p{L}\p{N}'’-]/u.test(text[from - 1])) from--;
       // Read each passage in its own language, with that language's voice.
-      const l = this.langOf(seg);
-      const engine = this.engineFor(l);
+      const l = stored ? stored.lang : this.langOf(seg);
+      const engine = stored ? stored.engine : this.engineFor(l);
+      this.voice = stored?.voice;
+      this.fromStore = !!stored;
       if (l !== this.lang || engine !== this.engine) {
         this.lang = l;
         this.engine = engine;
@@ -427,6 +459,12 @@ export class Narrator {
           this.host.onNotice(`Read Aloud stopped: ${(e as Error).message}`);
           this.stop();
           return;
+        }
+        // Stored audio that won't play: skip that voice's stored audio and carry on.
+        if (this.fromStore) {
+          this.badStore.add(this.engine);
+          this.setLoading(false);
+          continue;
         }
         // An online voice failed: Android's voice carries on from the same word.
         const reason = e instanceof Error ? e.message.replace(/\.$/, '') : String(e);
@@ -467,12 +505,12 @@ export class Narrator {
     });
   }
 
-  private fetch(seg: Seg, engine: EngineId, lang: Lang): Promise<Synth> {
-    const k = `${engine}:${lang}:${seg.spine}:${seg.start}:${seg.end}`;
+  private fetch(seg: Seg, engine: EngineId, lang: Lang, voice?: string): Promise<Synth> {
+    const k = `${engine}:${voice ?? ''}:${lang}:${seg.spine}:${seg.start}:${seg.end}`;
     if (!this.inflight.has(k)) {
       const p = synthesize(engine, lang, seg.text, {
         origin: this.host.bookId ? { bookId: this.host.bookId, spine: seg.spine } : undefined,
-        voice: this.voiceFor(lang, engine),
+        voice,
       });
       this.inflight.set(k, p);
       p.catch(() => undefined).finally(() => setTimeout(() => this.inflight.delete(k), 60_000));
@@ -482,9 +520,12 @@ export class Narrator {
 
   /** Fetch the passage after `seg` in the background, so it's ready when this one ends. */
   private async prefetch(seg: Seg) {
-    const segs = await this.segs(seg.spine);
-    let next = segs.find((s) => s.start >= seg.end);
-    if (!next) next = (await this.segs(seg.spine + 1))[0];
+    // What plays next: stored audio needs no fetching (and must not be paid for again in another voice).
+    let [spine, offset] = [seg.spine, seg.end];
+    const t = await this.text(spine);
+    if (t != null && offset >= t.trimEnd().length) [spine, offset] = [spine + 1, 0];
+    if (await this.storedAt(spine, offset)) return;
+    const next = (await this.segs(spine)).find((s) => s.end > offset);
     if (!next || (this.until && (next.spine !== this.until.spine || next.start >= this.until.offset))) return;
     const l = this.langOf(next);
     const e = this.engineFor(l);
@@ -494,7 +535,7 @@ export class Narrator {
   private async playOnline(seg: Seg, from: number, gen: number): Promise<boolean> {
     if (!this.lang) throw new FallBack('This book’s language isn’t one the online voices are set up for');
     this.setLoading(true);
-    const s = await this.fetch(seg, this.engine, this.lang);
+    const s = await this.fetch(seg, this.engine, this.lang, this.voice);
     if (gen !== this.gen) return false;
     this.prefetch(seg);
     const audio = this.audio!;

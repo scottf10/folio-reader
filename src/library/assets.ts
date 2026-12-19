@@ -19,8 +19,17 @@ export interface BookAssets {
 const EMPTY: BookAssets = { imported: [], narration: [], translations: [], cached: 0 };
 export const assetsOf = (m: Map<string, BookAssets> | undefined, id: string) => m?.get(id) ?? EMPTY;
 
-/** Saved narration chapters of a track */
-export const savedChapters = (t: AudioTrackRecord) => Object.values(t.saved ?? {}).filter((s) => s.done > 0 && s.done >= s.total).length;
+/** Chapters of a track with saved narration, in book order */
+export const savedSpines = (t: AudioTrackRecord) =>
+  Object.entries(t.saved ?? {})
+    .filter(([, s]) => s.done > 0)
+    .map(([k]) => Number(k))
+    .sort((a, b) => a - b);
+export const savedChapters = (t: AudioTrackRecord) => savedSpines(t).length;
+/** Narration of the whole book, finished */
+export const isWholeNarration = (t: AudioTrackRecord) => !!t.wholeBook && !!t.complete;
+/** Some chapters narrated, not the whole book */
+export const hasPartialNarration = (a: BookAssets) => a.narration.some((t) => !isWholeNarration(t) && savedChapters(t) > 0);
 
 export function useLibraryAssets(): Map<string, BookAssets> | undefined {
   const tracks = useLiveQuery(() => db.audioTracks.toArray(), []);
@@ -71,8 +80,9 @@ export function passes(f: Filter, b: BookRecord, a: BookAssets): boolean {
       return true;
     case 'books':
       return hasText(b);
+    // Whole books only: imported audiobooks and books narrated from start to end.
     case 'audio':
-      return hasAudio(a);
+      return a.imported.length > 0 || a.narration.some(isWholeNarration);
     // Listenable with no connection: imported audio, or narration saved to the device.
     case 'offline':
       return a.imported.length > 0 || a.narration.some((t) => savedChapters(t) > 0);

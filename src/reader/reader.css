@@ -875,3 +875,4 @@
 @keyframes tts-ripple { from { opacity: .28; transform: scale(.25); } to { opacity: 0; transform: scale(1.4); } }
 @media (prefers-reduced-motion: reduce) { .tts-pulse-group { animation: tts-pulse-fade 1s ease forwards; } .tts-ripple { display: none; } }
 @keyframes tts-pulse-fade { 0%, 50% { opacity: .24; } 100% { opacity: 0; } }
+.toc-narrated { display: inline-grid; place-items: center; margin-left: 8px; vertical-align: -2px; color: var(--accent); opacity: .85; }

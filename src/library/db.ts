@@ -113,6 +113,10 @@ export interface AudioTrackRecord {
   saved?: Record<number, { done: number; total: number }>;
   /** Saving the whole book (later chapters are fetched too) */
   wholeBook?: boolean;
+  /** The whole book is saved (only whole books count as audiobooks) */
+  complete?: boolean;
+  /** Chapter names, as the contents give them, for the saved chapters */
+  labels?: Record<number, string>;
 }
 
 /** One file of an imported audiobook */

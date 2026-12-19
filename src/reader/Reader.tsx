@@ -28,7 +28,8 @@ import { PageView } from './PageView';
 import { useReaderSettings, THEMES } from './settings';
 import { SettingsPanel } from './SettingsPanel';
 import { TocPanel } from './TocPanel';
-import { Narrator, type NarratorState } from '../tts/narrator';
+import { Narrator, type NarratorState, type StoredVoice } from '../tts/narrator';
+import { voicesUsed } from '../tts/cache';
 import { engineInfo, getPrefs, setPrefs, type EngineId } from '../tts/prefs';
 import { SkipIcon } from '../audio/SkipIcon';
 import { pause as pauseAudiobook } from '../audio/player';
@@ -1092,7 +1093,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   if (!narrator.current)
     narrator.current = new Narrator({
       bookId,
-      savedVoice: () => savedVoiceRef.current,
+      sources: () => sourcesRef.current,
       chapterText: async (spine) => {
         if (spine >= book.spine.length) return null;
         const cl = await ensureRef.current(spine);
@@ -1133,15 +1134,24 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listen, cur]);
-  /** Saved narration for the text being read: Read Aloud uses its voice, so the saved audio plays. */
+  /**
+   * Voices with audio stored for this book (saved narration for the text on screen, and cache):
+   * Read Aloud plays the best stored audio it finds, and the voice in Settings everywhere else.
+   */
   const tracks = useLiveQuery(() => db.audioTracks.where('bookId').equals(bookId).toArray(), [bookId], []);
-  const savedVoiceRef = useRef<{ lang: Lang; engine: EngineId; voice: string } | null>(null);
-  savedVoiceRef.current = (() => {
-    const mine = tracks
-      .filter((t) => t.kind === 'narration' && t.engine && (t.edition ?? null) === (viewLang ?? null) && Object.keys(t.saved ?? {}).length)
-      .sort((a, b) => Object.keys(b.saved ?? {}).length - Object.keys(a.saved ?? {}).length)[0];
-    return mine ? { lang: mine.lang as Lang, engine: mine.engine as EngineId, voice: mine.voice ?? '' } : null;
+  const narrationHere = tracks.filter(
+    (t) => t.kind === 'narration' && t.engine && t.lang && (t.edition ?? null) === (viewLang ?? null) && Object.keys(t.saved ?? {}).length,
+  );
+  const sourcesRef = useRef<StoredVoice[]>([]);
+  sourcesRef.current = (() => {
+    const out: StoredVoice[] = narrationHere.map((t) => ({ engine: t.engine as EngineId, voice: t.voice ?? '', lang: t.lang as Lang }));
+    for (const v of voicesUsed(bookId))
+      if (!out.some((o) => o.engine === v.engine && o.voice === v.voice && o.lang === v.lang))
+        out.push({ engine: v.engine as EngineId, voice: v.voice, lang: v.lang as Lang });
+    return out;
   })();
+  /** Chapters with saved narration (marked in the contents) */
+  const narratedSpines = new Set(narrationHere.flatMap((t) => Object.entries(t.saved ?? {}).filter(([, v]) => v.done > 0).map(([k]) => Number(k))));
   const [saveNarration, setSaveNarration] = useState(false);
   /** Feedback for a tap that moved Read Aloud: the sentence pops, and a ripple where the finger was */
   const [tapPulse, setTapPulse] = useState<{ key: number; lines: Rect[]; x: number; y: number } | null>(null);
@@ -1753,6 +1763,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
           current={loc.spine}
           annotations={annotations}
           chapterLabel={chapterLabel}
+          narrated={narratedSpines}
           onPick={(i) => goTo(i.spineIndex, i.fragment)}
           onPickAnnotation={(a) => {
             setViewLang(null);

@@ -195,3 +195,29 @@ export async function cacheSize(): Promise<{ count: number; bytes: number }> {
   return (await audioUsage()).temporary;
 }
 export const clearAudioCache = () => clearTemporary();
+
+// ---------- Which voices have audio stored for a book ----------
+// Read Aloud looks for stored audio in each of these (best first) before asking for new audio.
+
+export interface VoiceUsed {
+  engine: string;
+  voice: string;
+  lang: string;
+}
+const VOICES = 'folio.voicesUsed';
+function readVoices(): Record<string, VoiceUsed[]> {
+  try {
+    return JSON.parse(localStorage.getItem(VOICES) ?? '{}') as Record<string, VoiceUsed[]>;
+  } catch {
+    return {};
+  }
+}
+/** Note that audio in this voice was stored for a book. */
+export function noteVoice(bookId: string, v: VoiceUsed) {
+  const all = readVoices();
+  const list = all[bookId] ?? [];
+  if (list.some((x) => x.engine === v.engine && x.voice === v.voice && x.lang === v.lang)) return;
+  all[bookId] = [...list, v].slice(-12);
+  localStorage.setItem(VOICES, JSON.stringify(all));
+}
+export const voicesUsed = (bookId: string): VoiceUsed[] => readVoices()[bookId] ?? [];

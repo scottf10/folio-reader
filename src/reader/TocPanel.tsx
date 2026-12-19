@@ -10,6 +10,8 @@ interface Props {
   current: number;
   annotations: AnnotationRecord[];
   chapterLabel: (spine: number) => string;
+  /** Chapters with saved narration */
+  narrated?: Set<number>;
   initialTab?: Tab;
   onPick: (item: TocItem) => void;
   onPickAnnotation: (a: AnnotationRecord) => void;
@@ -94,6 +96,15 @@ export function TocPanel(props: Props) {
               onClick={() => props.onPick(item)}
             >
               {item.label}
+              {props.narrated?.has(item.spineIndex) && (
+                <span className="toc-narrated" title="Narration saved for offline listening" aria-label="Narration saved">
+                  <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                    <path d="M4 15v-3a8 8 0 0 1 16 0v3" />
+                    <rect x="3.5" y="14" width="4" height="6" rx="1.5" />
+                    <rect x="16.5" y="14" width="4" height="6" rx="1.5" />
+                  </svg>
+                </span>
+              )}
             </button>
           ))}
 
