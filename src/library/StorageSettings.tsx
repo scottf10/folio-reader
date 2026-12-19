@@ -9,7 +9,7 @@ import { cancelDownload, chapterList, deleteNarration, dismissJob, keepCached, p
 import { engineInfo, type EngineId } from '../tts/prefs';
 import { LANGS } from '../translate/translator';
 import { cleanOrphans, deleteImported } from '../audio/importAudio';
-import { closePlayer, usePlayer } from '../audio/player';
+import { closePlayer, currentTrackId } from '../audio/player';
 
 const langName = (code?: string) => LANGS.find((l) => l.code === code)?.name ?? code ?? '';
 
@@ -59,7 +59,6 @@ export function StorageSettings({ onToast }: { onToast: (m: string) => void }) {
   const trCount = useLiveQuery(() => db.translations.count(), []);
   const assets = useLibraryAssets();
   const jobs = useJobs();
-  const player = usePlayer();
   const [u, setU] = useState<Usage | null>(null);
   const [limit, setLimit] = useState(cacheLimit());
   const [open, setOpen] = useState<string | null>(null);
@@ -222,7 +221,7 @@ export function StorageSettings({ onToast }: { onToast: (m: string) => void }) {
                               : 'The audio is removed from this device. The e-book, its highlights and reading progress stay.',
                           label: 'Delete',
                           action: async () => {
-                            if (player?.trackId === t.id) await closePlayer();
+                            if (currentTrackId() === t.id) await closePlayer();
                             await deleteImported(t.id);
                           },
                         })

@@ -72,12 +72,19 @@ export function onMediaAction(fn: (a: MediaAction, position?: number) => void) {
 }
 
 let lastSent = '';
+/** Where the lock screen thinks playback is: Android moves it on by itself while playing */
+let lastPos = { at: 0, position: 0, playing: false, rate: 1 };
 export function setMedia(np: NowPlaying) {
   if (Native) {
-    // Only send what changed (position updates are frequent; the picture isn't).
-    const key = JSON.stringify({ ...np, position: Math.round(np.position), artwork: np.artwork?.length });
-    if (key === lastSent) return;
+    // Each update rebuilds the notification, so send only what Android can't work out itself:
+    // a change of chapter, play/pause or speed, or a jump in position. While playing, the lock
+    // screen moves the position on by itself.
+    const key = JSON.stringify({ ...np, position: 0, artwork: np.artwork?.length });
+    const now = performance.now();
+    const expected = lastPos.position + (lastPos.playing ? ((now - lastPos.at) / 1000) * lastPos.rate : 0);
+    if (key === lastSent && Math.abs(np.position - expected) < 2) return;
     lastSent = key;
+    lastPos = { at: now, position: np.position, playing: np.playing, rate: np.rate };
     const sendArt = np.artwork !== lastArtwork;
     lastArtwork = np.artwork;
     Native.update({ ...np, artwork: sendArt ? np.artwork : undefined }).catch(() => undefined);

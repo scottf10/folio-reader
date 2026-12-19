@@ -743,6 +743,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   const finish = (complete: boolean) => {
     const t = turnRef.current;
     if (t && complete) setLoc(posToLoc(t.dir === 'fwd' ? t.under : t.upper));
+    // The turn is over now, not at the next render: a tap in between must not find a page
+    // "left half-turned" (and be thrown away putting it back).
+    turnRef.current = null;
     setTurn(null);
   };
 
@@ -1106,8 +1109,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
       onState: (s) => setTts(s.active ? s : null),
       onNotice: (m) => setToast(m),
     });
-  // Stop when the book closes, or when the text changes under it (another language, new pagination).
-  useEffect(() => () => narrator.current?.stop(), [cacheKey]);
+  // Stop when the book closes, or when the text changes under it (another language). A new
+  // layout (the screen turned, another text size) keeps the same text: keep reading, and bring
+  // the page to the voice.
+  useEffect(() => () => narrator.current?.stop(), [viewLang]);
+  const layoutKey = layout?.key;
+  useEffect(() => {
+    followJump.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey]);
   // The language to read in: the translation on screen, else the book's (from its text when known).
   // Each passage's own language is checked again as it's read.
   const readingLang: Lang | null = viewLang ?? detected ?? (book.language ? bookLang(book.language) : 'en');
@@ -1801,7 +1811,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
           </button>
           <button
             className="tts-btn play"
-            onClick={() => (tts.paused ? narrator.current!.resume() : narrator.current!.pause())}
+            onClick={() => {
+              if (tts.paused) {
+                // Carrying on: bring the page back to the voice, wherever the reader paged to.
+                followJump.current = true;
+                narrator.current!.resume();
+              } else narrator.current!.pause();
+            }}
             aria-label={tts.paused ? 'Resume' : 'Pause'}
           >
             {tts.loading && !tts.paused ? (

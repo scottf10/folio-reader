@@ -582,7 +582,11 @@ export class Narrator {
             this.offset = seg.start + w.start;
             this.say(seg, seg.start + w.start, seg.start + w.end);
           }
-          if (!audio.ended) requestAnimationFrame(tick);
+          // Every frame while playing; paused, a few times a second is plenty (and saves battery).
+          if (!audio.ended) {
+            if (audio.paused) setTimeout(tick, 250);
+            else requestAnimationFrame(tick);
+          }
         };
         requestAnimationFrame(tick);
         audio.onended = () => resolve(gen === this.gen);

@@ -72,6 +72,8 @@ export const usePlayer = () =>
     },
     () => state,
   );
+/** The audiobook loaded in the player, without following it (no re-render as it plays) */
+export const currentTrackId = () => state?.trackId ?? null;
 export const useAudioPrefs = () =>
   useSyncExternalStore(
     (l) => {
