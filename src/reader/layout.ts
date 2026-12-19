@@ -67,9 +67,12 @@ export interface ChapterLayout {
 }
 
 /** The page holding character `offset`. */
-export function pageForOffset(cl: ChapterLayout, offset: number): number {
+export function pageForOffset(cl: ChapterLayout, offset: number, hint?: number): number {
   let p = 0;
   while (p + 1 < cl.pages && cl.pageStarts[p + 1] <= offset) p++;
+  // Pages with no text on them (a full-page picture) start where the next page's text does, so an
+  // offset alone can't name them: `hint` (a page number) picks one of those pages.
+  if (hint != null && hint >= 0 && hint < p && cl.pageStarts[hint] === cl.pageStarts[p] && cl.pageStarts[p] === offset) return hint;
   return p;
 }
 

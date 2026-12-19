@@ -62,6 +62,8 @@ interface Turn {
 }
 
 const posKey = (p: Pos) => `${p.spine}:${p.page}`;
+/** How long a page turned to by Read Aloud stays up before the next turn (ms) */
+const FOLLOW_DWELL = 1100;
 /**
  * React key for a page on the stage. Each page holds its whole chapter, shifted to one page, so
  * the pages of a chapter share six slots: after a turn, the page that went out of use is
@@ -276,7 +278,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   const rawPage = !cur
     ? 0
     : loc.offset != null
-      ? pageForOffset(cur, loc.offset)
+      ? pageForOffset(cur, loc.offset, Math.round(loc.frac * cur.pages))
       : Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages)));
   // In a spread, `page` is the left-hand page.
   const page = fixedSpread ? 0 : rawPage - (rawPage % step);
@@ -1114,15 +1116,21 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     const [s] = pageRange(curPos);
     setChrome(false);
     pauseAudiobook();
+    followJump.current = true;
     narrator.current!.start(curPos.spine, Number.isFinite(s) ? s : 0, readingLang, book.language || 'en-US');
   };
   /** Read just the selection aloud. */
   const readSelection = (s: Sel) => {
     clearSel();
     pauseAudiobook();
+    followJump.current = true;
     narrator.current!.start(s.spine, s.start, readingLang, book.language || 'en-US', s.end);
   };
   const stopReading = () => narrator.current?.stop();
+  const jumpVoice = (seconds: number) => {
+    followJump.current = true;
+    narrator.current!.jump(seconds);
+  };
   // Opened with "Listen": start reading aloud from the saved place once the page is ready.
   const listenStarted = useRef(false);
   useEffect(() => {
@@ -1174,6 +1182,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     const r = rangeFor(idx, a, b);
     const onWord = r && Array.from(r.getClientRects()).some((c) => x >= c.left - 6 && x <= c.right + 6 && y >= c.top - 6 && y <= c.bottom + 6);
     if (!onWord) return false;
+    followJump.current = true;
     narrator.current!.seekTo(hit.spine, a);
     const [sa, sb] = sentenceAround(text, a);
     const win = root.parentElement!.getBoundingClientRect();
@@ -1195,34 +1204,104 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     setPrefs({ rate: r });
     narrator.current?.setRate(r);
   };
-  /** Is a chapter offset on one of the pages on screen? */
-  const onScreen = (spine: number, offset: number) =>
-    !!cur &&
-    pagesAt(curPos).some((p) => {
-      if (p.spine !== spine || !chapter(p.spine)) return false;
-      const [a, b] = pageRange(p);
-      return offset >= a && offset < b;
+  /**
+   * Where a chapter offset is relative to the screen at `pos`: -1 before it, 0 on it, 1 after it
+   * (null if the screen isn't laid out). A screen of pictures holds no text, so any word at or
+   * past its place counts as after it.
+   */
+  const relativeTo = (pos: Pos, spine: number, offset: number): -1 | 0 | 1 | null => {
+    const shown = pagesAt(pos).filter((p) => hasSpine(p.spine) && chapter(p.spine) && p.page < chapter(p.spine)!.pages);
+    if (!shown.length) return null;
+    const first = shown[0];
+    const last = shown[shown.length - 1];
+    const a = pageRange(first)[0];
+    const b = pageRange(last)[1];
+    if (spine < first.spine || (spine === first.spine && offset < a)) return -1;
+    if (spine > last.spine || (spine === last.spine && offset >= b)) return 1;
+    return shown.some((p) => {
+      if (p.spine !== spine) return false;
+      const [x, y] = pageRange(p);
+      return offset >= x && offset < y;
+    })
+      ? 0
+      : 1;
+  };
+  /** A screen with no text on it (pictures only) */
+  const screenEmpty = (pos: Pos) =>
+    pagesAt(pos).every((p) => {
+      if (!hasSpine(p.spine) || !chapter(p.spine) || p.page >= chapter(p.spine)!.pages) return true;
+      const [x, y] = pageRange(p);
+      return y <= x;
     });
-  // Follow the voice onto the next page, unless the reader has paged elsewhere meanwhile.
-  const lastWord = useRef<{ spine: number; start: number } | null>(null);
+  // ---- Following the voice from page to page ----
+  /** The screen the last automatic turn went to, and when */
+  const autoTurn = useRef<{ key: string; at: number } | null>(null);
+  /** Words heard in a row from before the screen */
+  const behind = useRef(0);
+  /** The next word may be anywhere (Read Aloud started, a word tapped, a 15-second jump) */
+  const followJump = useRef(true);
+  const [followTick, setFollowTick] = useState(0);
+  const followTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(followTimer.current), []);
+  const recheckFollow = (ms: number) => {
+    clearTimeout(followTimer.current);
+    followTimer.current = setTimeout(() => setFollowTick((n) => n + 1), ms);
+  };
+  /** The word being read, and the one before it (a re-check after a wait isn't a new word) */
+  const words = useRef<{ now: typeof ttsWord; prev: typeof ttsWord }>({ now: null, prev: null });
   useEffect(() => {
-    const prev = lastWord.current;
-    lastWord.current = ttsWord;
-    if (!ttsWord || !cur || turn || busy.current || onScreen(ttsWord.spine, ttsWord.start)) return;
-    if (prev && !onScreen(prev.spine, prev.start)) return;
-    const next = nextPos && pagesAt(nextPos).some((p) => {
-      if (p.spine !== ttsWord.spine || !chapter(p.spine)) return false;
-      const [a, b] = pageRange(p);
-      return ttsWord.start >= a && ttsWord.start < b;
-    });
-    if (next) turnPage('fwd');
-    else
-      ensure(ttsWord.spine)?.then((cl) => {
-        const pg = pageForOffset(cl, ttsWord.start);
-        setLoc({ spine: ttsWord.spine, frac: pg / cl.pages, offset: ttsWord.start });
+    const w = ttsWord;
+    if (w && w !== words.current.now) words.current = { now: w, prev: words.current.now };
+    const prev = words.current.prev;
+    if (!w || !cur) return;
+    const here = relativeTo(curPos, w.spine, w.start);
+    if (here === null) return;
+    if (here === 0) {
+      behind.current = 0;
+      followJump.current = false;
+      return;
+    }
+    // A turn is still on its way: look again once it has landed.
+    if (turn || busy.current) return recheckFollow(150);
+    const auto = autoTurn.current;
+    const placedByUs = !!auto && auto.key === posKey(curPos);
+    // The reader has paged elsewhere while listening: leave them there.
+    if (!followJump.current && !placedByUs && prev && relativeTo(curPos, prev.spine, prev.start) !== 0) return;
+    // A page turned to by Read Aloud stays up a moment, so its turn can finish and a page of
+    // pictures can be seen, before the next one turns.
+    const wait = placedByUs ? FOLLOW_DWELL - (performance.now() - auto!.at) : 0;
+    if (wait > 0) return recheckFollow(wait + 20);
+    const jumpTo = () => {
+      followJump.current = false;
+      behind.current = 0;
+      autoTurn.current = null;
+      ensure(w.spine)?.then((cl) => {
+        const pg = pageForOffset(cl, w.start);
+        trail(`Read Aloud: moved to ch ${w.spine + 1} p ${pg + 1}`);
+        setLoc({ spine: w.spine, frac: pg / cl.pages, offset: w.start });
       });
+    };
+    if (here < 0) {
+      // A word from before the page: after a jump back, follow it; otherwise it's likely a stray
+      // (audio clocks can wobble as a page turns), so only follow if the voice stays there.
+      if (followJump.current || ++behind.current >= 3) jumpTo();
+      return;
+    }
+    behind.current = 0;
+    const next = nextPos;
+    const ahead = next ? relativeTo(next, w.spine, w.start) : null;
+    // Screens from the next one to the word's (same chapter): a few behind is caught up by turning.
+    const nextCl = next && !fixedSpread && next.spine === w.spine ? chapter(next.spine) : undefined;
+    const lag = nextCl ? Math.floor(pageForOffset(nextCl, w.start) / step) - Math.floor(next!.page / step) : -1;
+    if (next && (ahead === 0 || (ahead === 1 && (screenEmpty(next) || (lag >= 0 && lag <= 3))))) {
+      // The next page, or one on the way to the voice (pictures, or a page read while the
+      // pictures were up): turn to it, one page at a time.
+      followJump.current = false;
+      autoTurn.current = { key: posKey(next), at: performance.now() };
+      turnPage('fwd');
+    } else jumpTo();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ttsWord]);
+  }, [ttsWord, followTick]);
   // Reading along by colouring the text itself: while reading, the page's text fades to grey, the
   // sentence being read is a little darker, and its words turn back to full colour as they're
   // spoken. (PDF pages are pictures, and older browsers can't colour text this way: those get bands.)
@@ -1717,7 +1796,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
 
       {tts && (
         <div className={`tts-player ${chrome ? 'raised' : ''}`} role="region" aria-label="Read aloud">
-          <button className="tts-btn skip15" onClick={() => narrator.current!.jump(-15)} aria-label="Back 15 seconds">
+          <button className="tts-btn skip15" onClick={() => jumpVoice(-15)} aria-label="Back 15 seconds">
             <SkipIcon dir={-1} />
           </button>
           <button
@@ -1733,7 +1812,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3h3v12H5zM10 3h3v12h-3z" /></svg>
             )}
           </button>
-          <button className="tts-btn skip15" onClick={() => narrator.current!.jump(15)} aria-label="Forward 15 seconds">
+          <button className="tts-btn skip15" onClick={() => jumpVoice(15)} aria-label="Forward 15 seconds">
             <SkipIcon dir={1} />
           </button>
           <button className="tts-rate" onClick={cycleRate} aria-label={`Speed ${ttsRate}×`}>
