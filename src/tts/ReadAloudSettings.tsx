@@ -156,10 +156,15 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
     setError(null);
     setPlaying(true);
     try {
-      stopRef.current = await previewVoice(lang, engine, () => {
-        setPlaying(false);
-        stopRef.current = null;
-      });
+      stopRef.current = await previewVoice(
+        lang,
+        engine,
+        () => {
+          setPlaying(false);
+          stopRef.current = null;
+        },
+        setError,
+      );
     } catch (e) {
       setPlaying(false);
       setError(e instanceof Error ? e.message : String(e));

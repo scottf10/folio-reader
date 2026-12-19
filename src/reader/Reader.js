@@ -1,0 +1,1297 @@
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { holdPdfRendering } from '../epub/pdf';
+import { addBookmark, addHighlight, db, deleteAnnotation, updateAnnotation, } from '../library/db';
+import { bookStyle, computeLayout, measureChapter, pageForOffset } from './layout';
+import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
+import { NoteEditor, SelectionLayer, SelectionMenu } from './Selection';
+import { annotationsMarkdown, shareMarkdown } from './exportNotes';
+import { isNative, onBack, setBarsForBackground, setImmersive, shareText } from '../native';
+import { bookLang, canTranslate, langNative, translateChapter } from '../translate/translator';
+import { QuickTranslate } from '../translate/QuickTranslate';
+import { detectBookLang, detectLang, knownBookLang } from '../translate/detect';
+import { useGemini } from '../ai/gemini';
+import { AskSheet } from '../ai/AskSheet';
+import { BookTranslatePanel, stopBookTranslation } from '../translate/BookTranslatePanel';
+import { constrain, curlGeometry, easeInOut, easeOut } from './curl';
+import { PageView } from './PageView';
+import { useReaderSettings, THEMES } from './settings';
+import { SettingsPanel } from './SettingsPanel';
+import { TocPanel } from './TocPanel';
+import { Narrator } from '../tts/narrator';
+import { engineInfo, getPrefs, setPrefs } from '../tts/prefs';
+const posKey = (p) => `${p.spine}:${p.page}`;
+/**
+ * React key for a page on the stage. Each page holds its whole chapter, shifted to one page, so
+ * the pages of a chapter share six slots: after a turn, the page that went out of use is
+ * reused for the new next page by shifting it, instead of building the chapter again.
+ */
+const viewKey = (p) => `${p.spine}:${((p.page % 6) + 6) % 6}`;
+/**
+ * First page of the PDF spread holding page `s`. As in a printed book, the cover sits alone on
+ * the right, then pages pair up as 2–3, 4–5, … (spine indexes 1–2, 3–4, …).
+ */
+const spreadStart = (s) => (s <= 0 ? 0 : s % 2 ? s : s - 1);
+/** First page of the spread after the one starting at `s`, and before it. */
+const spreadNext = (s) => (s === 0 ? 1 : s + 2);
+const spreadPrev = (s) => (s <= 1 ? 0 : s - 2);
+const TAP_ZONE = 0.3;
+/** How far a finger must move sideways before a touch counts as a drag, not a tap (CSS px) */
+const DRAG_SLOP = 24;
+/** A drag shorter and quicker than this turns the page like a tap */
+const QUICK_MS = 500;
+const QUICK_PX = 60;
+export default function Reader({ book, bookId, initialLoc, onProgress, onClose }) {
+    const [settings, updateSettings] = useReaderSettings();
+    const viewportRef = useRef(null);
+    const stageRef = useRef(null);
+    const [size, setSize] = useState({ w: 0, h: 0 });
+    useLayoutEffect(() => {
+        const el = viewportRef.current;
+        const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+    // Single page: full width in portrait; a book-shaped page in landscape.
+    // Two pages side by side when a tablet is held sideways (and both pages stay a readable width).
+    const spreadW = Math.min(Math.floor(size.w / 2), Math.round(size.h * 0.75));
+    const fixed = book.fixedLayout;
+    const spread = settings.spread && size.w > size.h && spreadW >= 330;
+    /** PDF in landscape: two consecutive PDF pages (each its own "chapter") side by side. */
+    const fixedSpread = spread && fixed;
+    const pageW = spread ? spreadW : size.w <= 900 ? size.w : Math.min(size.w, Math.round(size.h * 0.78));
+    /** Pages per screen */
+    const step = spread ? 2 : 1;
+    const layout = useMemo(() => (size.w ? computeLayout(pageW, size.h, settings, fixed) : null), [pageW, size.h, size.w, settings, fixed]);
+    // ---- Reading in another language ----
+    // The book's language: from its text (worked out once per book, in the background), else its
+    // own setting; books that say nothing are treated as English. null: not English/Spanish/Portuguese.
+    const [detected, setDetected] = useState(() => knownBookLang(bookId, book));
+    useEffect(() => {
+        let live = true;
+        detectBookLang(bookId, book).then((l) => live && l && setDetected(l));
+        return () => {
+            live = false;
+        };
+    }, [bookId, book]);
+    const docLang = detected ?? (book.language ? null : 'en');
+    // The language to translate from on this device; null if we can't translate it.
+    const srcLang = canTranslate ? docLang : null;
+    /** Whole-book translation needs reflowable text; PDFs get passage translation only. */
+    const bookSrcLang = fixed ? null : srcLang;
+    const readInKey = `folio.readIn.${bookId}`;
+    const [viewLang, setViewLangState] = useState(() => {
+        const l = localStorage.getItem(readInKey);
+        return bookSrcLang && l && l !== bookSrcLang ? l : null;
+    });
+    const [trProgress, setTrProgress] = useState(null);
+    useEffect(() => () => stopBookTranslation(), []);
+    // ---- Chapter cache (reset whenever pagination or the reading language changes) ----
+    const cacheKey = layout ? `${layout.key}|${viewLang ?? ''}` : '';
+    const cache = useRef({ key: '', map: new Map(), pending: new Map() });
+    if (layout && cache.current.key !== cacheKey) {
+        cache.current = { key: cacheKey, map: new Map(), pending: new Map() };
+    }
+    const [, setVersion] = useState(0);
+    const ensure = useCallback((i) => {
+        if (!layout || i < 0 || i >= book.spine.length)
+            return null;
+        const c = cache.current;
+        const hit = c.map.get(i);
+        if (hit)
+            return Promise.resolve(hit);
+        if (!c.pending.has(i)) {
+            const key = c.key;
+            c.pending.set(i, book
+                .loadChapter(i)
+                .then((html) => viewLang && srcLang
+                ? translateChapter(bookId, i, html, srcLang, viewLang, (done, total) => setTrProgress(done < total ? { spine: i, done, total } : null)).catch((e) => {
+                    setTrProgress(null);
+                    setToast(`Couldn’t translate: ${e instanceof Error ? e.message : String(e)}`);
+                    setViewLang(null);
+                    return html;
+                })
+                : html)
+                .then((html) => measureChapter(html, layout, settings))
+                .then((cl) => {
+                if (cache.current.key === key) {
+                    cache.current.map.set(i, cl);
+                    setVersion((v) => v + 1);
+                }
+                return cl;
+            }));
+        }
+        return c.pending.get(i);
+    }, 
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [book, layout, settings, viewLang, srcLang]);
+    const chapter = (i) => cache.current.map.get(i);
+    // ---- Position ----
+    const [loc, setLoc] = useState(() => {
+        const l = initialLoc && initialLoc.spine < book.spine.length ? initialLoc : { spine: 0, frac: 0 };
+        // Character offsets belong to the original text; in a translation, go by position in the chapter.
+        return viewLang ? { spine: l.spine, frac: l.frac } : l;
+    });
+    /** Switch between the original and a translation, keeping roughly the same place. */
+    const viewLangRef = useRef(viewLang);
+    viewLangRef.current = viewLang;
+    const setViewLang = useCallback((l) => {
+        if (viewLangRef.current === l)
+            return;
+        viewLangRef.current = l;
+        if (l)
+            localStorage.setItem(readInKey, l);
+        else
+            localStorage.removeItem(readInKey);
+        setLoc((p) => ({ spine: p.spine, frac: p.frac }));
+        setViewLangState(l);
+    }, [readInKey]);
+    // Once the book's language is known, "reading in" that same language means reading the original.
+    useEffect(() => {
+        if (viewLang && viewLang === bookSrcLang)
+            setViewLang(null);
+    }, [viewLang, bookSrcLang, setViewLang]);
+    /** First page of the screen (in a PDF spread, see spreadStart) */
+    const viewSpine = fixedSpread ? spreadStart(loc.spine) : loc.spine;
+    const hasSpine = (i) => i >= 0 && i < book.spine.length;
+    /** A PDF spread is ready once both of its pages are. */
+    const screenReady = (i) => !!chapter(i) && (!fixedSpread || i === 0 || !hasSpine(i + 1) || !!chapter(i + 1));
+    const cur = screenReady(viewSpine) ? chapter(viewSpine) : undefined;
+    const rawPage = !cur
+        ? 0
+        : loc.offset != null
+            ? pageForOffset(cur, loc.offset)
+            : Math.min(cur.pages - 1, Math.max(0, Math.round(loc.frac * cur.pages)));
+    // In a spread, `page` is the left-hand page.
+    const page = fixedSpread ? 0 : rawPage - (rawPage % step);
+    /** First page of the last screen of a chapter */
+    const lastScreen = (cl) => cl.pages - 1 - ((cl.pages - 1) % step);
+    const curPos = { spine: viewSpine, page };
+    const posToLoc = (p) => {
+        const cl = chapter(p.spine);
+        return { spine: p.spine, frac: p.page / (cl?.pages ?? 1), offset: cl?.pageStarts[p.page] };
+    };
+    useEffect(() => {
+        // PDF pages are images, so only keep the pages near the reader (the renderer recycles older ones).
+        if (fixed) {
+            const c = cache.current;
+            for (const m of [c.map, c.pending])
+                for (const i of [...m.keys()])
+                    if (Math.abs(i - loc.spine) > 4)
+                        m.delete(i);
+        }
+        ensure(loc.spine);
+        ensure(loc.spine + 1);
+        ensure(loc.spine - 1);
+        if (fixedSpread) {
+            // This spread's other page, and both pages of the spreads either side.
+            const v = spreadStart(loc.spine);
+            for (const i of [v, v + 1, v + 2, v + 3, v - 1, v - 2])
+                ensure(i);
+        }
+    }, [ensure, loc.spine, fixed, fixedSpread]);
+    const nextPos = !cur
+        ? null
+        : fixedSpread
+            ? hasSpine(spreadNext(viewSpine)) && screenReady(spreadNext(viewSpine))
+                ? { spine: spreadNext(viewSpine), page: 0 }
+                : null
+            : page + step < cur.pages
+                ? { spine: loc.spine, page: page + step }
+                : chapter(loc.spine + 1)
+                    ? { spine: loc.spine + 1, page: 0 }
+                    : null;
+    const prevChapter = chapter(loc.spine - 1);
+    const prevPos = !cur
+        ? null
+        : fixedSpread
+            ? viewSpine > 0 && screenReady(spreadPrev(viewSpine))
+                ? { spine: spreadPrev(viewSpine), page: 0 }
+                : null
+            : page > 0
+                ? { spine: loc.spine, page: page - step }
+                : prevChapter
+                    ? { spine: loc.spine - 1, page: lastScreen(prevChapter) }
+                    : null;
+    // ---- Chrome & panels ----
+    const [chrome, setChrome] = useState(true);
+    const [panel, setPanel] = useState('none');
+    /** Quick translation card: the passage, and where it was on screen */
+    const [translating, setTranslating] = useState(null);
+    const { key: aiKey } = useGemini();
+    /** The book's language for the built-in translator (null if it doesn't know it) */
+    /** A passage's language: its own words when they say clearly (a Spanish quote in an English book), else the book's. */
+    const passageLang = (text) => detectLang(text) ?? docLang;
+    /** Asking AI about a passage: what's sent, and the highlight the answer can be saved to */
+    const [asking, setAsking] = useState(null);
+    const [toast, setToast] = useState(null);
+    useEffect(() => {
+        if (!toast)
+            return;
+        const t = setTimeout(() => setToast(null), toast.startsWith('Tip') ? 6000 : 2600);
+        return () => clearTimeout(t);
+    }, [toast]);
+    // ---- Highlights & bookmarks ----
+    const annotations = useLiveQuery(() => db.annotations.where('bookId').equals(bookId).toArray(), [bookId], []);
+    const highlightsBySpine = useMemo(() => {
+        const m = new Map();
+        for (const a of annotations)
+            if (a.kind === 'highlight')
+                m.set(a.spine, [...(m.get(a.spine) ?? []), a]);
+        return m;
+    }, [annotations]);
+    const bookmarks = useMemo(() => annotations.filter((a) => a.kind === 'bookmark'), [annotations]);
+    const decoCache = useRef(new Map());
+    const htmlFor = (spine) => {
+        const base = chapter(spine).html;
+        if (viewLang)
+            return base; // highlights belong to the original text
+        const hs = highlightsBySpine.get(spine) ?? [];
+        const sig = hs.map((h) => `${h.id}:${h.start}:${h.end}:${h.color}:${h.style}:${h.note ? 1 : 0}`).join('|');
+        const hit = decoCache.current.get(spine);
+        if (hit && hit.base === base && hit.sig === sig)
+            return hit.out;
+        const out = decorate(base, hs.map((h) => ({
+            id: h.id,
+            start: h.start,
+            end: h.end,
+            className: `hl hl-${h.color ?? 'yellow'}${h.style === 'underline' ? ' ul' : ''}${h.note ? ' has-note' : ''}`,
+        })));
+        decoCache.current.set(spine, { base, sig, out });
+        return out;
+    };
+    const pageRange = (pos) => {
+        const cl = chapter(pos.spine);
+        if (pos.page >= cl.pages)
+            return [Infinity, Infinity]; // blank right-hand page
+        return [cl.pageStarts[pos.page], pos.page + 1 < cl.pages ? cl.pageStarts[pos.page + 1] : Infinity];
+    };
+    /** Pages on screen for a position: one, or two in a spread. */
+    const pagesAt = (pos) => !spread
+        ? [pos]
+        : fixedSpread
+            ? pos.spine === 0
+                ? [{ spine: -1, page: 0 }, pos] // empty left page beside the cover
+                : [pos, { spine: pos.spine + 1, page: 0 }]
+            : [pos, { spine: pos.spine, page: pos.page + 1 }];
+    const bookmarksOnScreen = (pos) => pagesAt(pos).flatMap(bookmarksOn);
+    const bookmarksOn = (pos) => {
+        if (!chapter(pos.spine) || viewLang)
+            return [];
+        if (fixedSpread && !hasSpine(pos.spine))
+            return [];
+        const [s, e] = pageRange(pos);
+        return bookmarks.filter((b) => b.spine === pos.spine && b.start >= s && b.start < e);
+    };
+    /** Text roots of the pages on screen (each holds the whole chapter, shifted to its page). */
+    const screenRoots = () => pagesAt(curPos)
+        .map((p) => ({
+        spine: p.spine,
+        root: stageRef.current?.querySelector(`[data-key="${posKey(p)}"]:not(.blank) .book-columns`),
+    }))
+        .filter((r) => !!r.root);
+    /** Text roots on screen showing chapter `spine` (in a PDF spread, each page is its own chapter). */
+    const rootsFor = (spine) => screenRoots().filter((r) => r.spine === spine).map((r) => r.root);
+    const rootFor = (spine) => rootsFor(spine)[0] ?? null;
+    /** Text between two offsets of chapter `spine`, read from the page on screen. */
+    const textIn = (spine) => (start, end) => {
+        const root = rootFor(spine);
+        if (!root)
+            return '';
+        return rangeFor(indexText(root), start, end)?.toString().replace(/\s+/g, ' ').trim() ?? '';
+    };
+    const toggleBookmark = async () => {
+        if (!cur)
+            return;
+        const existing = bookmarksOnScreen(curPos);
+        if (existing.length) {
+            await Promise.all(existing.map((b) => deleteAnnotation(b.id)));
+            setToast('Bookmark removed');
+            return;
+        }
+        const [s] = pageRange(curPos);
+        const root = rootFor(curPos.spine);
+        const total = root ? indexText(root).total : s;
+        await addBookmark(bookId, curPos.spine, s, textIn(curPos.spine)(s, Math.min(total, s + 220)).slice(0, 140));
+        setToast('Page bookmarked');
+    };
+    const [sel, setSel] = useState(null);
+    const [selDone, setSelDone] = useState(false);
+    const [selRects, setSelRects] = useState([]);
+    const [noteFor, setNoteFor] = useState(null);
+    const clearSel = () => {
+        setSel(null);
+        setSelDone(false);
+    };
+    useEffect(clearSel, [loc]);
+    // First book opened: a one-time tip on how to highlight.
+    useEffect(() => {
+        if (localStorage.getItem('folio.tip.highlight'))
+            return;
+        const t = setTimeout(() => {
+            localStorage.setItem('folio.tip.highlight', '1');
+            setToast(matchMedia('(pointer: fine)').matches
+                ? 'Tip: drag across text (or double-click a word) to highlight it'
+                : 'Tip: press and hold a word to highlight it');
+        }, 1500);
+        return () => clearTimeout(t);
+    }, []);
+    // Android: full-screen while reading; status bar back with the toolbars.
+    useEffect(() => setImmersive(!chrome && panel === 'none' && !noteFor && !asking), [chrome, panel, noteFor, asking]);
+    useEffect(() => setBarsForBackground(['dusk', 'night', 'black'].includes(settings.theme)), [settings.theme]);
+    useEffect(() => () => setImmersive(false), []);
+    // Android Back: close the innermost thing first, then the book.
+    useEffect(() => onBack(() => {
+        if (noteFor)
+            setNoteFor(null);
+        else if (asking)
+            setAsking(null);
+        else if (translating)
+            setTranslating(null);
+        else if (sel)
+            clearSel();
+        else if (panel !== 'none')
+            setPanel('none');
+        else if (narrator.current && tts)
+            stopReading();
+        else
+            onClose();
+        return true;
+    }));
+    // Selection rectangles, measured from the text of the page on screen.
+    useLayoutEffect(() => {
+        const roots = sel ? rootsFor(sel.spine) : [];
+        if (!sel || !roots.length) {
+            setSelRects([]);
+            return;
+        }
+        // A selection can run from the left page onto the right one: each page contributes
+        // the rectangles that fall inside its own window.
+        const rects = [];
+        for (const root of roots) {
+            const win = root.parentElement.getBoundingClientRect();
+            const idx = indexText(root);
+            for (let i = 0; i < idx.nodes.length; i++) {
+                const ns = idx.starts[i];
+                const node = idx.nodes[i];
+                if (ns + node.data.length <= sel.start || ns >= sel.end)
+                    continue;
+                const r = document.createRange();
+                r.setStart(node, Math.max(0, sel.start - ns));
+                r.setEnd(node, Math.min(node.data.length, sel.end - ns));
+                for (const c of Array.from(r.getClientRects())) {
+                    if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1)
+                        continue;
+                    rects.push({ x: c.left, y: c.top, w: c.width, h: c.height });
+                }
+            }
+        }
+        setSelRects(rects);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sel, page, loc.spine, layout, annotations]);
+    const lastColor = () => localStorage.getItem('folio.hlColor') || 'yellow';
+    const editing = sel?.editId ? annotations.find((a) => a.id === sel.editId) : undefined;
+    const chapterLabel = (spine) => findChapterLabel(book.toc, spine, fixed) ?? `Section ${spine + 1}`;
+    /** Highlight the selection in the last-used colour and switch the menu to the palette. */
+    const highlightSelection = async () => {
+        if (!sel)
+            return;
+        const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textIn(sel.spine), {
+            color: lastColor(),
+            style: 'highlight',
+            chapter: chapterLabel(sel.spine),
+        });
+        setSel((s) => s && { ...s, editId: id });
+    };
+    const setHighlightStyle = async (fields) => {
+        if (!sel)
+            return;
+        if (fields.color)
+            localStorage.setItem('folio.hlColor', fields.color);
+        if (sel.editId)
+            await updateAnnotation(sel.editId, fields);
+        else {
+            const id = await addHighlight(bookId, sel.spine, sel.start, sel.end, textIn(sel.spine), {
+                color: fields.color ?? lastColor(),
+                style: fields.style,
+                chapter: chapterLabel(sel.spine),
+            });
+            setSel((s) => s && { ...s, editId: id });
+        }
+    };
+    const shareQuote = async (quote) => {
+        const text = `“${quote.trim()}”\n\n— ${book.author ? `${book.author}, ` : ''}${book.title}`;
+        if (!(await shareText(text, book.title)))
+            copyText(text, 'Copied (this browser can’t share)');
+    };
+    const copyText = async (text, done = 'Copied') => {
+        try {
+            await navigator.clipboard.writeText(text);
+        }
+        catch {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+        }
+        setToast(done);
+    };
+    const saveNote = async (note) => {
+        const n = noteFor;
+        setNoteFor(null);
+        if (!n)
+            return;
+        const id = n.annotation?.id ?? n.sel?.editId;
+        if (id)
+            await updateAnnotation(id, { note: note || undefined });
+        else if (n.sel && note)
+            await addHighlight(bookId, n.sel.spine, n.sel.start, n.sel.end, textIn(n.sel.spine), {
+                color: lastColor(),
+                note,
+                chapter: chapterLabel(n.sel.spine),
+            });
+    };
+    /** Open the Ask AI sheet for the selection, with some of the text around it for context. */
+    const askAbout = (s) => {
+        const text = textIn(s.spine);
+        const passage = (editing?.text ?? text(s.start, s.end)).trim();
+        const before = text(Math.max(0, s.start - 1500), s.start);
+        const after = text(s.end, s.end + 1500);
+        setAsking({
+            context: {
+                passage,
+                surrounding: `${before} [${passage}] ${after}`.trim(),
+                title: book.title,
+                author: book.author,
+                chapter: chapterLabel(s.spine),
+                language: viewLang ?? passageLang(passage) ?? book.language,
+            },
+            sel: viewLang ? undefined : s,
+        });
+        clearSel();
+    };
+    /** Add an answer to the passage's highlight note, highlighting the passage if it isn't yet. */
+    const saveAnswer = async (s, answer) => {
+        const existing = s.editId ? annotations.find((a) => a.id === s.editId) : undefined;
+        if (existing)
+            await updateAnnotation(existing.id, { note: existing.note ? `${existing.note}\n\n${answer}` : answer });
+        else
+            await addHighlight(bookId, s.spine, s.start, s.end, textIn(s.spine), {
+                color: lastColor(),
+                note: answer,
+                chapter: chapterLabel(s.spine),
+            });
+        setAsking(null);
+        setToast('Saved to the highlight’s note');
+    };
+    const markdown = () => annotationsMarkdown(book.title, book.author, annotations, chapterLabel);
+    // ---- Page turning ----
+    const [turn, setTurn] = useState(null);
+    const turnRef = useRef(null);
+    turnRef.current = turn;
+    const busy = useRef(false);
+    const pendingStart = useRef(null);
+    const flapRef = useRef(null);
+    const flapShadeRef = useRef(null);
+    const castRef = useRef(null);
+    const upperEl = () => {
+        const t = turnRef.current;
+        if (!t)
+            return null;
+        const leaf = pagesAt(t.upper)[spread ? 1 : 0];
+        return stageRef.current?.querySelector(`[data-key="${posKey(leaf)}"]`) ?? null;
+    };
+    /** Draw the turning page with its corner at P. */
+    const applyP = useCallback((raw) => {
+        const t = turnRef.current;
+        const upper = upperEl();
+        if (!t || !layout || !upper)
+            return;
+        const W = layout.width;
+        const H = layout.height;
+        if (settings.turn === 'slide') {
+            // The whole screen (one page, or both pages of a spread) slides away.
+            const progress = Math.min(1, Math.max(0, (W - raw.x) / (2 * W)));
+            const dist = W * step;
+            stageRef.current.querySelectorAll('.page-view.role-upper').forEach((el) => {
+                el.style.transform = `translateX(${-progress * dist}px)`;
+                el.style.boxShadow = progress > 0 && progress < 1 ? '8px 0 24px rgba(0,0,0,.25)' : '';
+            });
+            return;
+        }
+        const P = constrain(raw, t.corner, W, H);
+        const g = curlGeometry(P, t.corner, W, H);
+        const flap = flapRef.current;
+        const shade = flapShadeRef.current;
+        const cast = castRef.current;
+        if (!g) {
+            upper.style.clipPath = '';
+            if (flap)
+                flap.style.opacity = '0';
+            if (cast)
+                cast.style.opacity = '0';
+            return;
+        }
+        upper.style.clipPath = g.frontClip;
+        const diag = Math.hypot(W, H);
+        const strip = (el, width) => {
+            el.style.left = `${g.mid.x}px`;
+            el.style.top = `${g.mid.y - diag}px`;
+            el.style.width = `${Math.max(1, width)}px`;
+            el.style.height = `${diag * 2}px`;
+            el.style.transformOrigin = `0 ${diag}px`;
+            el.style.transform = `rotate(${g.angleDeg}deg)`;
+        };
+        if (flap && shade) {
+            flap.style.opacity = '1';
+            flap.style.clipPath = g.flapClip;
+            flap.style.transform = g.flapTransform;
+            strip(shade, g.reach / 2);
+        }
+        if (cast) {
+            // Shadow the turning page casts on the page beneath, strongest mid-turn.
+            const t01 = g.reach / (2 * W);
+            cast.style.opacity = String(Math.min(1, Math.sin(Math.PI * Math.min(1, t01)) * 1.6));
+            strip(cast, Math.min(90, g.reach / 3 + 10));
+        }
+    }, [layout, settings.turn, step, spread]);
+    // Keep background PDF page drawing out of the way while a page turns.
+    const turning = !!turn;
+    useEffect(() => {
+        if (!fixed)
+            return;
+        holdPdfRendering(turning);
+        return () => holdPdfRendering(false);
+    }, [turning, fixed]);
+    useLayoutEffect(() => {
+        if (turn && pendingStart.current) {
+            const { p, then } = pendingStart.current;
+            pendingStart.current = null;
+            applyP(p);
+            then?.();
+        }
+        if (!turn) {
+            stageRef.current?.querySelectorAll('.page-view').forEach((el) => {
+                el.style.clipPath = '';
+                el.style.transform = '';
+                el.style.boxShadow = '';
+            });
+            // The leaf stays laid out between turns (see leaf-space below), just out of sight.
+            if (flapRef.current)
+                flapRef.current.style.opacity = '0';
+            if (castRef.current)
+                castRef.current.style.opacity = '0';
+        }
+    }, [turn, applyP]);
+    const animate = (from, to, ms, lift, done) => {
+        busy.current = true;
+        // The clock starts at the first frame drawn, so a slow first frame (the browser showing
+        // the turning page) delays the animation instead of making it jump ahead.
+        let start = -1;
+        const ease = lift ? easeInOut : easeOut;
+        const step = (now) => {
+            if (start < 0)
+                start = now;
+            const t = Math.min(1, (now - start) / ms);
+            const e = ease(t);
+            applyP({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e - Math.sin(Math.PI * e) * lift });
+            if (t < 1)
+                requestAnimationFrame(step);
+            else {
+                busy.current = false;
+                done();
+            }
+        };
+        requestAnimationFrame(step);
+    };
+    const finish = (complete) => {
+        const t = turnRef.current;
+        if (t && complete)
+            setLoc(posToLoc(t.dir === 'fwd' ? t.under : t.upper));
+        setTurn(null);
+    };
+    /** Begin a turn; calls `then` once the turning page is on screen. */
+    const beginTurn = (dir, cornerY, then) => {
+        if (!layout || busy.current || turnRef.current)
+            return false;
+        const target = dir === 'fwd' ? nextPos : prevPos;
+        if (!target)
+            return false;
+        const corner = { x: layout.width, y: cornerY };
+        const startP = dir === 'fwd' ? corner : { x: -layout.width, y: cornerY };
+        pendingStart.current = { p: startP, then };
+        setTurn(dir === 'fwd' ? { dir, upper: curPos, under: target, corner } : { dir, upper: target, under: curPos, corner });
+        return true;
+    };
+    const turnPage = (dir) => {
+        if (!layout)
+            return;
+        setChrome(false);
+        if (settings.turn === 'none') {
+            const target = dir === 'fwd' ? nextPos : prevPos;
+            if (target && !busy.current)
+                setLoc(posToLoc(target));
+            return;
+        }
+        const W = layout.width;
+        const H = layout.height;
+        const C = { x: W, y: H };
+        const away = { x: -W, y: H };
+        const slide = settings.turn === 'slide';
+        beginTurn(dir, H, () => {
+            if (dir === 'fwd')
+                animate(C, away, slide ? 280 : 620, slide ? 0 : H * 0.22, () => finish(true));
+            else
+                animate(away, C, slide ? 280 : 620, slide ? 0 : H * 0.22, () => finish(true));
+        });
+    };
+    /** A page turn asked for (by a tap) while another was still animating */
+    const queuedTurn = useRef(null);
+    useEffect(() => {
+        if (turn || !queuedTurn.current)
+            return;
+        const { dir, n } = queuedTurn.current;
+        queuedTurn.current = n > 1 ? { dir, n: n - 1 } : null;
+        turnPage(dir);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [turn]);
+    const lastPointer = useRef('');
+    // ---- Gestures ----
+    const gesture = useRef(null);
+    /** Character offset under a point on the current page (only in chapter `only`, if given), or null. */
+    const caretAt = (x, y, only) => {
+        const found = screenRoots().filter((r) => only == null || r.spine === only);
+        const roots = found.map((r) => r.root);
+        if (!roots.length)
+            return null;
+        let node = null;
+        let off = 0;
+        const d = document;
+        if (d.caretPositionFromPoint) {
+            const p = d.caretPositionFromPoint(x, y);
+            if (p)
+                [node, off] = [p.offsetNode, p.offset];
+        }
+        else if (d.caretRangeFromPoint) {
+            const r = d.caretRangeFromPoint(x, y);
+            if (r)
+                [node, off] = [r.startContainer, r.startOffset];
+        }
+        const hit = node && found.find((r) => r.root.contains(node));
+        if (!node || !hit)
+            return null;
+        return { spine: hit.spine, off: offsetOf(hit.root, node, off) };
+    };
+    const caretOffset = (x, y) => caretAt(x, y, gesture.current?.spine ?? sel?.spine)?.off ?? null;
+    const startSelection = () => {
+        const g = gesture.current;
+        if (!g || g.dragging || (g.mode !== 'turn' && g.mode !== 'mouse') || turnRef.current)
+            return;
+        const hit = caretAt(g.x, g.y);
+        const root = hit && rootFor(hit.spine);
+        if (!hit || !root)
+            return;
+        const off = hit.off;
+        const text = fullText(indexText(root));
+        const [a, b] = wordAt(text, off);
+        if (b <= a || !text.slice(a, b).trim())
+            return;
+        g.mode = 'select';
+        g.anchor = [a, b];
+        g.text = text;
+        g.spine = hit.spine;
+        setSel({ spine: hit.spine, start: a, end: b });
+        setSelDone(false);
+        setChrome(false);
+        navigator.vibrate?.(10);
+    };
+    const stageXY = (e) => {
+        const r = stageRef.current.getBoundingClientRect();
+        return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const onPointerDown = (e) => {
+        lastPointer.current = e.pointerType;
+        if (busy.current && turnRef.current && panel === 'none' && !noteFor && e.isPrimary) {
+            // A tap on an edge while a page is still turning: turn again as soon as it lands.
+            const r = viewportRef.current.getBoundingClientRect();
+            const x = e.clientX - r.left;
+            const zone = e.pointerType === 'mouse' ? Math.min(r.width * TAP_ZONE, 140) : r.width * TAP_ZONE;
+            const dir = x > r.width - zone ? 'fwd' : x < zone ? 'back' : null;
+            if (dir) {
+                const q = queuedTurn.current;
+                queuedTurn.current = { dir, n: q && q.dir === dir ? Math.min(3, q.n + 1) : 1 };
+            }
+            return;
+        }
+        if (panel !== 'none' || noteFor || asking || busy.current || e.button !== 0)
+            return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const g = {
+            x: e.clientX,
+            y: e.clientY,
+            lastX: e.clientX,
+            lastT: e.timeStamp,
+            t0: e.timeStamp,
+            vx: 0,
+            dragging: false,
+            blocked: false,
+            target: e.target,
+            P: null,
+            mode: 'turn',
+        };
+        gesture.current = g;
+        const handle = e.target.closest?.('[data-handle]');
+        if (sel && handle && selRects.length) {
+            const start = handle.dataset.handle === 'start';
+            const r = start ? selRects[0] : selRects[selRects.length - 1];
+            g.mode = start ? 'handle-start' : 'handle-end';
+            g.grabDy = r.y + r.h / 2 - e.clientY;
+            setSelDone(false);
+            return;
+        }
+        if (sel) {
+            g.mode = 'dismiss';
+            return;
+        }
+        // Mouse: dragging over text selects it, as on any web page. Dragging from near the
+        // page's outer edge (or from the margins) still curls the page.
+        if (e.pointerType === 'mouse') {
+            const r = stageRef.current?.getBoundingClientRect();
+            g.edge = !r || e.clientX < r.left + mouseEdge(r.width) || e.clientX > r.right - mouseEdge(r.width);
+            if (!g.edge)
+                g.mode = 'mouse';
+            return;
+        }
+        if (!turnRef.current)
+            g.lp = setTimeout(startSelection, 450);
+    };
+    /** Width of the strip along each outer edge where a mouse grabs the page to turn it. */
+    const mouseEdge = (stageW) => Math.min(90, stageW * 0.12);
+    /** Double-click selects a word. */
+    const onDoubleClick = (e) => {
+        // Android reports two quick taps as a double-click too: word selection by double-click is for the mouse only.
+        if (lastPointer.current !== 'mouse')
+            return;
+        if (sel || turnRef.current || panel !== 'none')
+            return;
+        const hit = caretAt(e.clientX, e.clientY);
+        const root = hit && rootFor(hit.spine);
+        if (!hit || !root)
+            return;
+        const text = fullText(indexText(root));
+        const [a, b] = wordAt(text, hit.off);
+        if (b <= a || !text.slice(a, b).trim())
+            return;
+        setSel({ spine: hit.spine, start: a, end: b });
+        setSelDone(true);
+        setChrome(false);
+    };
+    const onPointerMove = (e) => {
+        const g = gesture.current;
+        if (!g || !layout || g.blocked)
+            return;
+        const dx = e.clientX - g.x;
+        const dy = e.clientY - g.y;
+        if (g.mode === 'select' && g.anchor && g.text != null) {
+            const off = caretOffset(e.clientX, e.clientY);
+            if (off == null)
+                return;
+            const [a, b] = g.anchor;
+            const [ws, we] = wordAt(g.text, off);
+            setSel((s) => s && (off >= b ? { ...s, start: a, end: Math.max(we, off) } : off < a ? { ...s, start: Math.min(ws, off), end: b } : { ...s, start: a, end: b }));
+            return;
+        }
+        if (g.mode === 'handle-start' || g.mode === 'handle-end') {
+            const off = caretOffset(e.clientX, e.clientY + (g.grabDy ?? 0));
+            if (off == null)
+                return;
+            setSel((s) => !s ? s : g.mode === 'handle-start' ? (off < s.end ? { ...s, start: off } : s) : off > s.start ? { ...s, end: off } : s);
+            return;
+        }
+        if (g.mode === 'dismiss')
+            return;
+        if (g.mode === 'mouse') {
+            if (Math.hypot(dx, dy) < 5)
+                return;
+            startSelection();
+            if (g.mode === 'mouse')
+                g.mode = 'turn'; // pressed on blank space: drag turns the page
+            else
+                return;
+        }
+        if (g.lp && Math.hypot(dx, dy) > 8) {
+            clearTimeout(g.lp);
+            g.lp = undefined;
+        }
+        const dt = Math.max(1, e.timeStamp - g.lastT);
+        g.vx = (e.clientX - g.lastX) / dt;
+        g.lastX = e.clientX;
+        g.lastT = e.timeStamp;
+        if (!g.dragging) {
+            // A finger wobbles a little even in a tap: only a clear sideways move starts a drag.
+            const slop = e.pointerType === 'mouse' ? 10 : DRAG_SLOP;
+            if (Math.abs(dx) < slop || Math.abs(dx) < Math.abs(dy))
+                return;
+            if (settings.turn === 'none') {
+                g.blocked = true;
+                turnPage(dx < 0 ? 'fwd' : 'back');
+                return;
+            }
+            const startY = g.y - stageRef.current.getBoundingClientRect().top;
+            const ok = beginTurn(dx < 0 ? 'fwd' : 'back', startY > layout.height / 2 ? layout.height : 0);
+            if (!ok) {
+                g.blocked = true;
+                return;
+            }
+            g.dragging = true;
+            setChrome(false);
+        }
+        const t = turnRef.current;
+        if (!t)
+            return;
+        const W = layout.width;
+        // One page: twice the finger travel, so the fold line (halfway between corner and P) tracks
+        // the finger across the narrow screen. Two pages: the screen is as wide as the leaf's whole
+        // journey, so the page's corner simply stays under the finger.
+        const baseX = t.dir === 'fwd' ? W : -W;
+        const startY = g.y - stageRef.current.getBoundingClientRect().top;
+        g.P = { x: baseX + (spread ? 1 : 2) * dx, y: t.corner.y + (stageXY(e).y - startY) * 0.6 };
+        if (pendingStart.current)
+            pendingStart.current.p = g.P;
+        else
+            applyP(g.P);
+    };
+    const onPointerUp = (e) => {
+        const g = gesture.current;
+        gesture.current = null;
+        if (!g || !layout)
+            return;
+        if (g.lp)
+            clearTimeout(g.lp);
+        if (g.mode === 'select' || g.mode === 'handle-start' || g.mode === 'handle-end') {
+            setSelDone(true);
+            return;
+        }
+        if (g.mode === 'dismiss') {
+            clearSel();
+            return;
+        }
+        const W = layout.width;
+        if (g.dragging) {
+            const t = turnRef.current;
+            if (!t)
+                return;
+            const P = g.P ?? (t.dir === 'fwd' ? t.corner : { x: -W, y: t.corner.y });
+            const progress = t.dir === 'fwd' ? (W - P.x) / (2 * W) : (P.x + W) / (2 * W);
+            const flick = t.dir === 'fwd' ? g.vx < -0.4 : g.vx > 0.4;
+            // A quick, short swipe is a tap that slid: turn the page the same way a tap does,
+            // rather than letting the barely-lifted page fall back.
+            const quick = e.timeStamp - g.t0 < QUICK_MS && Math.abs(e.clientX - g.x) < QUICK_PX;
+            const complete = progress > 0.3 || flick || quick;
+            const away = { x: -W, y: t.corner.y };
+            const target = (t.dir === 'fwd') === complete ? away : t.corner;
+            if (quick && complete && progress < 0.3) {
+                const slide = settings.turn === 'slide';
+                animate(P, target, slide ? 280 : 620, slide ? 0 : layout.height * 0.22, () => finish(true));
+                return;
+            }
+            const ms = 160 + 360 * (Math.hypot(target.x - P.x, target.y - P.y) / (2 * W));
+            animate(P, target, ms, 0, () => finish(complete));
+            return;
+        }
+        if (g.blocked)
+            return;
+        // Tap on a highlight: edit it.
+        const mark = g.target?.closest?.('mark.hl[data-id]');
+        const tapped = mark && annotations.find((a) => a.id === mark.dataset.id);
+        if (tapped) {
+            setSel({ spine: tapped.spine, start: tapped.start, end: tapped.end, editId: tapped.id });
+            setSelDone(true);
+            setChrome(false);
+            return;
+        }
+        // Tap
+        const link = g.target?.closest?.('a[href]');
+        if (link) {
+            const href = link.getAttribute('href');
+            const m = href.match(/^#folio:(-?\d+):(.*)$/);
+            if (m)
+                goTo(Number(m[1]), m[2] || undefined);
+            else if (/^https?:/.test(href))
+                window.open(href, '_blank', 'noopener');
+            return;
+        }
+        const vw = viewportRef.current.clientWidth;
+        const x = e.clientX - viewportRef.current.getBoundingClientRect().left;
+        const zone = e.pointerType === 'mouse' ? Math.min(vw * TAP_ZONE, 140) : vw * TAP_ZONE;
+        if (x > vw - zone)
+            turnPage('fwd');
+        else if (x < zone)
+            turnPage('back');
+        else
+            setChrome((c) => !c);
+    };
+    // ---- Read Aloud ----
+    const narrator = useRef(null);
+    const [tts, setTts] = useState(null);
+    const [ttsWord, setTtsWord] = useState(null);
+    /** On screen: the sentence being read (one bar per line), the word, and whether the word moved to another line */
+    const [ttsRects, setTtsRects] = useState({ lines: [], word: [], jump: false });
+    const [ttsRate, setTtsRate] = useState(() => getPrefs().rate);
+    const ensureRef = useRef(ensure);
+    ensureRef.current = ensure;
+    if (!narrator.current)
+        narrator.current = new Narrator({
+            chapterText: async (spine) => {
+                if (spine >= book.spine.length)
+                    return null;
+                const cl = await ensureRef.current(spine);
+                if (!cl)
+                    return null;
+                const t = document.createElement('template');
+                t.innerHTML = cl.html;
+                return fullText(indexText(t.content));
+            },
+            onWord: (spine, start, end, sStart, sEnd) => setTtsWord(start < 0 ? null : { spine, start, end, sStart, sEnd }),
+            onState: (s) => setTts(s.active ? s : null),
+            onNotice: (m) => setToast(m),
+        });
+    // Stop when the book closes, or when the text changes under it (another language, new pagination).
+    useEffect(() => () => narrator.current?.stop(), [cacheKey]);
+    // The language to read in: the translation on screen, else the book's (from its text when known).
+    // Each passage's own language is checked again as it's read.
+    const readingLang = viewLang ?? detected ?? (book.language ? bookLang(book.language) : 'en');
+    const startReading = () => {
+        if (!cur)
+            return;
+        const [s] = pageRange(curPos);
+        setChrome(false);
+        narrator.current.start(curPos.spine, Number.isFinite(s) ? s : 0, readingLang, book.language || 'en-US');
+    };
+    /** Read just the selection aloud. */
+    const readSelection = (s) => {
+        clearSel();
+        narrator.current.start(s.spine, s.start, readingLang, book.language || 'en-US', s.end);
+    };
+    const stopReading = () => narrator.current?.stop();
+    const RATES = [0.75, 1, 1.25, 1.5, 2];
+    const cycleRate = () => {
+        const r = RATES[(RATES.indexOf(ttsRate) + 1) % RATES.length] ?? 1;
+        setTtsRate(r);
+        setPrefs({ rate: r });
+        narrator.current?.setRate(r);
+    };
+    /** Is a chapter offset on one of the pages on screen? */
+    const onScreen = (spine, offset) => !!cur &&
+        pagesAt(curPos).some((p) => {
+            if (p.spine !== spine || !chapter(p.spine))
+                return false;
+            const [a, b] = pageRange(p);
+            return offset >= a && offset < b;
+        });
+    // Follow the voice onto the next page, unless the reader has paged elsewhere meanwhile.
+    const lastWord = useRef(null);
+    useEffect(() => {
+        const prev = lastWord.current;
+        lastWord.current = ttsWord;
+        if (!ttsWord || !cur || turn || busy.current || onScreen(ttsWord.spine, ttsWord.start))
+            return;
+        if (prev && !onScreen(prev.spine, prev.start))
+            return;
+        const next = nextPos && pagesAt(nextPos).some((p) => {
+            if (p.spine !== ttsWord.spine || !chapter(p.spine))
+                return false;
+            const [a, b] = pageRange(p);
+            return ttsWord.start >= a && ttsWord.start < b;
+        });
+        if (next)
+            turnPage('fwd');
+        else
+            ensure(ttsWord.spine)?.then((cl) => {
+                const pg = pageForOffset(cl, ttsWord.start);
+                setLoc({ spine: ttsWord.spine, frac: pg / cl.pages, offset: ttsWord.start });
+            });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ttsWord]);
+    // Reading along by colouring the text itself: while reading, the page's text fades to grey, the
+    // sentence being read is a little darker, and its words turn back to full colour as they're
+    // spoken. (PDF pages are pictures, and older browsers can't colour text this way: those get bands.)
+    const colourText = !fixed && typeof CSS !== 'undefined' && 'highlights' in CSS;
+    useLayoutEffect(() => {
+        if (!colourText)
+            return;
+        const hl = CSS.highlights;
+        const roots = ttsWord && !turn ? rootsFor(ttsWord.spine) : [];
+        if (!ttsWord || !roots.length) {
+            hl.delete('tts-spoken');
+            hl.delete('tts-ahead');
+            return;
+        }
+        const spoken = [];
+        const ahead = [];
+        for (const root of roots) {
+            const idx = indexText(root);
+            const a = rangeFor(idx, ttsWord.sStart, ttsWord.end);
+            const b = rangeFor(idx, ttsWord.end, ttsWord.sEnd);
+            if (a)
+                spoken.push(a);
+            if (b && ttsWord.end < ttsWord.sEnd)
+                ahead.push(b);
+        }
+        hl.set('tts-spoken', new Highlight(...spoken));
+        hl.set('tts-ahead', new Highlight(...ahead));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ttsWord, page, loc.spine, layout, turn, cur, colourText]);
+    useEffect(() => () => {
+        if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+            CSS.highlights.delete('tts-spoken');
+            CSS.highlights.delete('tts-ahead');
+        }
+    }, []);
+    // Where the sentence and word being read are, from the page on screen (the bands, where text can't be coloured).
+    useLayoutEffect(() => {
+        const roots = ttsWord && !turn && !colourText ? rootsFor(ttsWord.spine) : [];
+        if (!ttsWord || !roots.length)
+            return setTtsRects({ lines: [], word: [], jump: false });
+        const word = [];
+        const parts = [];
+        for (const root of roots) {
+            const win = root.parentElement.getBoundingClientRect();
+            const idx = indexText(root);
+            const collect = (start, end, out) => {
+                const r = rangeFor(idx, start, end);
+                if (!r)
+                    return;
+                for (const c of Array.from(r.getClientRects())) {
+                    if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1)
+                        continue;
+                    out.push({ x: Math.max(c.left, win.left), y: c.top, w: Math.min(c.right, win.right) - Math.max(c.left, win.left), h: c.height });
+                }
+            };
+            collect(ttsWord.start, ttsWord.end, word);
+            collect(ttsWord.sStart, ttsWord.sEnd, parts);
+        }
+        // One smooth bar per line of the sentence (a line can come back in several pieces).
+        const lines = [];
+        for (const r of parts.sort((a, b) => a.y - b.y || a.x - b.x)) {
+            const l = lines.find((x) => Math.abs(x.y + x.h / 2 - (r.y + r.h / 2)) < Math.min(x.h, r.h) / 2 && r.x <= x.x + x.w + 40 && r.x + r.w >= x.x - 40);
+            if (!l)
+                lines.push({ ...r });
+            else {
+                const right = Math.max(l.x + l.w, r.x + r.w);
+                const bottom = Math.max(l.y + l.h, r.y + r.h);
+                l.x = Math.min(l.x, r.x);
+                l.y = Math.min(l.y, r.y);
+                l.w = right - l.x;
+                l.h = bottom - l.y;
+            }
+        }
+        setTtsRects((prev) => ({ lines, word, jump: !prev.word[0] || !word[0] || Math.abs(prev.word[0].y - word[0].y) > 2 }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ttsWord, page, loc.spine, layout, turn, cur, colourText]);
+    // ---- Navigation ----
+    const goTo = useCallback(async (spine, fragment, offset) => {
+        if (spine < 0)
+            return;
+        setPanel('none');
+        setChrome(false);
+        const cl = await ensure(spine);
+        if (!cl)
+            return;
+        const p = offset != null ? pageForOffset(cl, offset) : fragment ? (cl.anchors[fragment] ?? 0) : 0;
+        setLoc({ spine, frac: p / cl.pages, offset: offset ?? cl.pageStarts[p] });
+    }, [ensure]);
+    useEffect(() => {
+        const onKey = (e) => {
+            if (noteFor || asking || translating)
+                return;
+            if (sel) {
+                if (e.key === 'Escape')
+                    clearSel();
+                return;
+            }
+            if (panel !== 'none') {
+                if (e.key === 'Escape')
+                    setPanel('none');
+                return;
+            }
+            if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown')
+                turnPage('fwd');
+            else if (e.key === 'ArrowLeft' || e.key === 'PageUp')
+                turnPage('back');
+            else if (e.key === 'Escape')
+                (tts ? stopReading() : onClose());
+            else
+                return;
+            e.preventDefault();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    });
+    // ---- Derived display info ----
+    const runningHead = (spine) => {
+        const label = findChapterLabel(book.toc, spine, fixed);
+        // A PDF without its own contents lists "Page N": the page number already says that.
+        return !label || (fixed && /^Page \d+$/.test(label)) ? book.title : label;
+    };
+    const totalSize = book.spine.reduce((s, x) => s + x.size, 0);
+    const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
+    const percent = Math.round((doneSize / totalSize) * 100);
+    const pagesLeft = cur ? Math.max(0, cur.pages - page - step) : 0;
+    const atEnd = !!cur && (fixedSpread ? spreadNext(viewSpine) >= book.spine.length : loc.spine === book.spine.length - 1 && page + step >= cur.pages);
+    const onProgressRef = useRef(onProgress);
+    onProgressRef.current = onProgress;
+    const latest = useRef(null);
+    useEffect(() => {
+        if (!cur)
+            return;
+        const saveLoc = viewLang ? { spine: loc.spine, frac: loc.frac } : loc;
+        latest.current = [saveLoc, atEnd ? 1 : doneSize / totalSize, atEnd];
+        const t = setTimeout(() => {
+            if (latest.current)
+                onProgressRef.current?.(...latest.current);
+            latest.current = null;
+        }, 400);
+        return () => clearTimeout(t);
+    }, [loc, cur, atEnd, doneSize, totalSize, viewLang]);
+    // Save straight away when the book is closed or the app goes to the background.
+    useEffect(() => {
+        const flush = () => {
+            if (latest.current)
+                onProgressRef.current?.(...latest.current);
+            latest.current = null;
+        };
+        const onHide = () => document.visibilityState === 'hidden' && flush();
+        document.addEventListener('visibilitychange', onHide);
+        window.addEventListener('pagehide', flush);
+        return () => {
+            document.removeEventListener('visibilitychange', onHide);
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, []);
+    const views = [];
+    const add = (pos, role, rightRole = role) => {
+        if (!pos || !chapter(pos.spine))
+            return;
+        const pages = chapter(pos.spine).pages;
+        pagesAt(pos).forEach((p, i) => {
+            if (views.some((v) => posKey(v.pos) === posKey(p)))
+                return;
+            const side = !spread ? 'single' : i === 0 ? 'left' : 'right';
+            // Past the end of the chapter (or, in a PDF spread, past the last page): an empty page.
+            const blank = fixedSpread ? !hasSpine(p.spine) : p.page >= pages;
+            if (fixedSpread && !blank && !chapter(p.spine))
+                return;
+            views.push({ pos: p, role: i === 0 ? role : rightRole, side, blank });
+        });
+    };
+    const curlSpread = spread && settings.turn === 'curl';
+    if (turn) {
+        if (curlSpread) {
+            // The right-hand page is the leaf that turns. The left page stays put until the
+            // leaf lands on it; the next spread's left page is printed on the leaf's back.
+            add(turn.upper, 'under', 'upper');
+            add(turn.under, 'hidden', 'under');
+        }
+        else {
+            add(turn.upper, 'upper');
+            add(turn.under, 'under');
+        }
+    }
+    else {
+        add(curPos, 'current');
+    }
+    add(prevPos, 'hidden');
+    add(nextPos, 'hidden');
+    add(curPos, 'hidden');
+    // Keep the pages in a fixed order. Which one is on top is set by its role, not its place in
+    // the document, and moving an element makes the browser lay out its whole chapter again.
+    views.sort((a, b) => a.pos.spine - b.pos.spine || viewKey(a.pos).localeCompare(viewKey(b.pos)));
+    const runningHeadFor = (p, side) => side === 'left' ? book.title : runningHead(p.spine);
+    // What the back of the turning leaf shows: a faint mirror of the same page when reading
+    // one page at a time, or the next spread's left-hand page in a two-page spread.
+    // Between turns it's already built for the next forward turn, so a tap only has to show it.
+    const backPage = turn ? (curlSpread ? turn.under : turn.upper) : curlSpread ? nextPos : cur ? curPos : null;
+    const flapChapter = backPage && chapter(backPage.spine);
+    const theme = THEMES[settings.theme];
+    return (_jsxs("div", { onContextMenu: (e) => e.preventDefault(), className: `reader theme-${settings.theme}${fixed ? ' fixed-layout' : ''}${tts && colourText ? ' reading-aloud' : ''}`, style: { ...(layout ? bookStyle(layout, settings) : {}), background: theme.chrome, color: theme.ink }, children: [colourText && (_jsx("style", { children: `
+          .reader .book-columns, .reader .book-columns * { transition: color .35s ease; }
+          .reader.reading-aloud .book-columns, .reader.reading-aloud .book-columns * { color: color-mix(in srgb, ${theme.ink} 34%, ${theme.bg}) !important; }
+          ::highlight(tts-ahead) { color: color-mix(in srgb, ${theme.ink} 58%, ${theme.bg}); }
+          ::highlight(tts-spoken) { color: ${theme.ink}; }
+        ` })), _jsxs("div", { ref: viewportRef, className: "reader-viewport", onPointerDown: onPointerDown, onPointerMove: onPointerMove, onPointerUp: onPointerUp, onPointerCancel: onPointerUp, onDoubleClick: onDoubleClick, children: [layout && (_jsxs("div", { ref: stageRef, className: `stage ${spread ? 'spread' : ''}`, style: { width: layout.width * step, height: layout.height }, children: [views.map(({ pos, role, side, blank }) => (_jsx(PageView, { dataKey: posKey(pos), chapter: chapter(pos.spine) ?? chapter(pos.spine - 1) ?? chapter(pos.spine + 1), html: blank ? '' : htmlFor(pos.spine), bookmarked: !blank && bookmarksOn(pos).length > 0, page: pos.page, layout: layout, runningHead: blank ? '' : runningHeadFor(pos, side), pageLabel: fixed ? `${pos.spine + 1} of ${book.spine.length}` : undefined, role: role, side: side, blank: blank }, viewKey(pos)))), spread && _jsx("div", { className: "gutter", "aria-hidden": "true" }), settings.turn === 'curl' && backPage && (_jsxs("div", { className: `leaf-space ${turn ? '' : 'idle'}`, style: { left: spread ? layout.width : 0, width: layout.width, height: layout.height }, children: [_jsx("div", { ref: castRef, className: "cast-shadow" }), flapChapter && (_jsx("div", { className: "flap-wrap", children: _jsxs("div", { ref: flapRef, className: `flap ${curlSpread ? 'printed' : ''}`, children: [_jsx("div", { className: curlSpread ? 'mirror' : 'plain', children: _jsx(PageView, { dataKey: "flap", chapter: flapChapter, html: htmlFor(backPage.spine), bookmarked: bookmarksOn(backPage).length > 0, page: backPage.page, layout: layout, runningHead: runningHeadFor(backPage, curlSpread ? 'left' : 'single'), pageLabel: fixed ? `${backPage.spine + 1} of ${book.spine.length}` : undefined, role: "flap", side: "single", blank: false }) }), !curlSpread && _jsx("div", { className: "flap-paper" }), _jsx("div", { ref: flapShadeRef, className: "flap-shade" })] }) }))] })), !cur && (_jsx("div", { className: "loading", children: viewLang && trProgress && trProgress.spine === loc.spine
+                                    ? `Translating into ${langNative(viewLang)}… ${Math.round((trProgress.done / trProgress.total) * 100)}%`
+                                    : viewLang
+                                        ? `Translating into ${langNative(viewLang)}…`
+                                        : 'Opening…' }))] })), sel && !sel.editId && !turn && _jsx(SelectionLayer, { rects: selRects, dragging: !selDone }), tts && ttsRects.lines.length + ttsRects.word.length > 0 && (_jsxs("div", { className: `tts-layer${ttsRects.jump ? ' jump' : ''}`, "aria-hidden": "true", children: [_jsx("div", { className: "tts-lines", children: ttsRects.lines.map((r, i) => (_jsx("div", { className: "tts-line", style: { left: r.x - 3, top: r.y - 4, width: r.w + 6, height: r.h + 8 } }, i))) }, ttsWord?.sStart), ttsRects.word.map((r, i) => (_jsx("div", { className: "tts-word", style: { left: r.x - 2, top: r.y, width: r.w + 4, height: r.h } }, `w${i}`)))] }))] }), sel && selDone && selRects.length > 0 && (_jsx(SelectionMenu, { rects: selRects, mode: sel.editId ? 'palette' : 'actions', color: editing?.color ?? lastColor(), underline: editing?.style === 'underline', hasNote: !!editing?.note, annotate: !viewLang, onTranslate: !viewLang && (aiKey || srcLang) ? () => {
+                    setTranslating({ text: editing?.text ?? textIn(sel.spine)(sel.start, sel.end), rects: selRects });
+                    clearSel();
+                } : undefined, onAsk: () => askAbout(sel), onListen: () => readSelection(sel), onHighlight: highlightSelection, onColor: (color) => setHighlightStyle({ color, style: 'highlight' }), onUnderline: () => setHighlightStyle({ color: editing?.color, style: editing?.style === 'underline' ? 'highlight' : 'underline' }), onNote: () => {
+                    setNoteFor({ sel, quote: textIn(sel.spine)(sel.start, sel.end), initial: editing?.note ?? '' });
+                    clearSel();
+                }, onCopy: () => {
+                    copyText(textIn(sel.spine)(sel.start, sel.end));
+                    clearSel();
+                }, onShare: () => {
+                    shareQuote(editing?.text ?? textIn(sel.spine)(sel.start, sel.end));
+                    clearSel();
+                }, onDelete: () => {
+                    if (sel.editId)
+                        deleteAnnotation(sel.editId);
+                    clearSel();
+                } })), _jsxs("header", { className: `reader-bar top ${chrome ? 'shown' : ''}`, children: [_jsx("button", { className: "bar-btn", onClick: onClose, "aria-label": "Back to library", children: "\u2039 Library" }), _jsx("div", { className: "bar-title", children: book.title }), _jsxs("div", { className: "bar-actions", children: [_jsx("button", { className: `bar-btn listen ${tts ? 'on' : ''}`, onClick: tts ? stopReading : startReading, "aria-label": tts ? 'Stop reading aloud' : 'Read aloud', "aria-pressed": !!tts, children: _jsx(HeadphonesIcon, {}) }), _jsx("button", { className: "bar-btn", onClick: () => setPanel('toc'), "aria-label": "Contents and highlights", children: "\u2630" }), bookSrcLang && (_jsx("button", { className: `bar-btn translate ${viewLang ? 'on' : ''}`, onClick: () => setPanel('translate'), "aria-label": "Read in another language", children: viewLang ? _jsx("span", { className: "lang-badge", children: viewLang.toUpperCase() }) : _jsx(TranslateIcon, {}) })), !viewLang && (_jsx("button", { className: `bar-btn bookmark ${cur && bookmarksOnScreen(curPos).length ? 'on' : ''}`, onClick: toggleBookmark, "aria-label": cur && bookmarksOnScreen(curPos).length ? 'Remove bookmark' : 'Bookmark this page', "aria-pressed": !!(cur && bookmarksOnScreen(curPos).length), children: _jsx("svg", { width: "18", height: "20", viewBox: "0 0 18 20", "aria-hidden": "true", children: _jsx("path", { d: "M3 1.5h12v17l-6-4.2-6 4.2z", strokeWidth: "1.7", strokeLinejoin: "round" }) }) })), _jsxs("button", { className: "bar-btn aa", onClick: () => setPanel('settings'), "aria-label": "Appearance", children: [_jsx("span", { children: "A" }), "A"] })] })] }), _jsxs("footer", { className: `reader-bar bottom ${chrome ? 'shown' : ''}`, children: [_jsx("div", { className: "progress-track", children: _jsx("div", { className: "progress-fill", style: { width: `${percent}%` } }) }), _jsxs("div", { className: "progress-text", children: [!cur
+                                ? ''
+                                : fixed
+                                    ? fixedSpread && viewSpine > 0 && hasSpine(viewSpine + 1)
+                                        ? `Pages ${viewSpine + 1}–${viewSpine + 2} of ${book.spine.length}`
+                                        : `Page ${viewSpine + 1} of ${book.spine.length}`
+                                    : pagesLeft === 0
+                                        ? 'Last page in chapter'
+                                        : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`, _jsxs("span", { children: [percent, "%"] })] })] }), tts && (_jsxs("div", { className: `tts-player ${chrome ? 'raised' : ''}`, role: "region", "aria-label": "Read aloud", children: [_jsx("button", { className: "tts-btn", onClick: () => narrator.current.skip(-1), "aria-label": "Previous sentence", children: _jsx("svg", { width: "18", height: "18", viewBox: "0 0 18 18", "aria-hidden": "true", children: _jsx("path", { d: "M4 3v12M15 3 7 9l8 6z" }) }) }), _jsx("button", { className: "tts-btn play", onClick: () => (tts.paused ? narrator.current.resume() : narrator.current.pause()), "aria-label": tts.paused ? 'Resume' : 'Pause', children: tts.loading && !tts.paused ? (_jsx("span", { className: "tts-spin" })) : tts.paused ? (_jsx("svg", { width: "18", height: "18", viewBox: "0 0 18 18", "aria-hidden": "true", children: _jsx("path", { d: "M5 3l10 6-10 6z" }) })) : (_jsx("svg", { width: "18", height: "18", viewBox: "0 0 18 18", "aria-hidden": "true", children: _jsx("path", { d: "M5 3h3v12H5zM10 3h3v12h-3z" }) })) }), _jsx("button", { className: "tts-btn", onClick: () => narrator.current.skip(1), "aria-label": "Next sentence", children: _jsx("svg", { width: "18", height: "18", viewBox: "0 0 18 18", "aria-hidden": "true", children: _jsx("path", { d: "M14 3v12M3 3l8 6-8 6z" }) }) }), _jsxs("button", { className: "tts-rate", onClick: cycleRate, "aria-label": `Speed ${ttsRate}×`, children: [ttsRate, "\u00D7"] }), _jsxs("span", { className: "tts-engine-label", children: [tts.engine === 'native' ? (isNative ? 'Android voice' : 'Device voice') : engineInfo(tts.engine).name.replace(/^Google /, ''), tts.lang ? ` · ${tts.lang.toUpperCase()}` : ''] }), _jsx("button", { className: "tts-btn", onClick: stopReading, "aria-label": "Stop reading aloud", children: "\u2715" })] })), panel !== 'none' && _jsx("div", { className: "scrim", onClick: () => setPanel('none') }), panel === 'toc' && (_jsx(TocPanel, { book: book, current: loc.spine, annotations: annotations, chapterLabel: chapterLabel, onPick: (i) => goTo(i.spineIndex, i.fragment), onPickAnnotation: (a) => {
+                    setViewLang(null);
+                    goTo(a.spine, undefined, a.start);
+                }, onDeleteAnnotation: (a) => deleteAnnotation(a.id), onEditNote: (a) => setNoteFor({ annotation: a, quote: a.text, initial: a.note ?? '' }), onCopyAll: () => copyText(markdown(), 'Highlights copied as Markdown'), onExport: async () => {
+                    try {
+                        const how = await shareMarkdown(book.title, markdown());
+                        if (how === 'downloaded')
+                            setToast('Highlights saved as a Markdown file');
+                    }
+                    catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        if (!/cancel/i.test(msg))
+                            setToast(`Couldn’t export: ${msg}`);
+                    }
+                } })), noteFor && (_jsx(NoteEditor, { quote: noteFor.quote, initial: noteFor.initial, onSave: saveNote, onClose: () => setNoteFor(null) })), toast && _jsx("div", { className: "reader-toast", children: toast }), panel === 'settings' && _jsx(SettingsPanel, { settings: settings, update: updateSettings, fixedLayout: fixed }), panel === 'translate' && bookSrcLang && (_jsx(BookTranslatePanel, { book: book, bookId: bookId, from: bookSrcLang, viewLang: viewLang, onChange: setViewLang })), asking && (_jsx(AskSheet, { context: asking.context, onSaveNote: asking.sel ? (t) => saveAnswer(asking.sel, t) : undefined, onCopy: (t) => copyText(t), onClose: () => setAsking(null) })), translating && (_jsx(QuickTranslate, { text: translating.text, rects: translating.rects, from: passageLang(translating.text), onCopy: (t) => {
+                    copyText(t);
+                    setTranslating(null);
+                }, onClose: () => setTranslating(null) }))] }));
+}
+/**
+ * The contents entry for a chapter. With `nearest` (PDFs, where each page is a "chapter"),
+ * the last entry that starts at or before it: page 8 belongs to a chapter that began on page 5.
+ */
+function findChapterLabel(items, spine, nearest = false) {
+    let best;
+    let bestAt = -1;
+    const walk = (list) => {
+        for (const it of list) {
+            if (it.spineIndex === spine && bestAt !== spine)
+                [best, bestAt] = [it.label, spine];
+            else if (nearest && it.spineIndex != null && it.spineIndex < spine && it.spineIndex > bestAt)
+                [best, bestAt] = [it.label, it.spineIndex];
+            walk(it.children);
+        }
+    };
+    walk(items);
+    return best;
+}
+function TranslateIcon() {
+    return (_jsxs("svg", { width: "20", height: "20", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.7", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", children: [_jsx("path", { d: "M3 5h9M7.5 3v2M5 5c.6 3 2.7 5.6 5.5 7M10 5c-.6 3-2.8 5.7-6 7.2" }), _jsx("path", { d: "m12.5 20 4-9 4 9M14 17h5" })] }));
+}
+function HeadphonesIcon() {
+    return (_jsxs("svg", { width: "20", height: "20", viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: "1.7", "aria-hidden": "true", children: [_jsx("path", { d: "M3 13v-2.5a7 7 0 0 1 14 0V13", strokeLinecap: "round" }), _jsx("rect", { x: "2.5", y: "11.5", width: "4", height: "6", rx: "1.6" }), _jsx("rect", { x: "13.5", y: "11.5", width: "4", height: "6", rx: "1.6" })] }));
+}

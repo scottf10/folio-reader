@@ -429,15 +429,26 @@ export class Narrator {
 }
 
 /** Play a short sample of a voice (from the settings). Uses the cache, and counts toward the free limits. */
-export async function previewVoice(lang: Lang, engine: EngineId, onDone: () => void): Promise<() => void> {
+export async function previewVoice(
+  lang: Lang,
+  engine: EngineId,
+  onDone: () => void,
+  onError?: (message: string) => void,
+): Promise<() => void> {
   const sample = {
     en: 'It was a bright cold day in April, and the city was just waking up.',
     es: 'Era una mañana clara de abril, y la ciudad apenas comenzaba a despertar.',
     pt: 'Era uma manhã clara de abril, e a cidade mal começava a acordar.',
   }[lang];
   if (engine === 'native') {
-    const s = deviceSpeak(sample, SPEECH_LANG[lang], voiceFor(lang, 'native'), getPrefs().rate, () => {}, onDone, () => onDone());
-    return () => s.stop();
+    const s = deviceSpeak(sample, SPEECH_LANG[lang], voiceFor(lang, 'native'), getPrefs().rate, () => {}, onDone, (e) => {
+      onDone();
+      onError?.(`The device voice didn't play: ${e.message}`);
+    });
+    return () => {
+      s.stop();
+      onDone();
+    };
   }
   let s: Synth;
   try {
