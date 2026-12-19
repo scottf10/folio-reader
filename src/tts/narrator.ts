@@ -589,6 +589,8 @@ export async function previewVoice(
   engine: EngineId,
   onDone: () => void,
   onError?: (message: string) => void,
+  /** A voice other than the one in Settings */
+  voice?: string,
 ): Promise<() => void> {
   const sample = {
     en: 'It was a bright cold day in April, and the city was just waking up.',
@@ -596,7 +598,7 @@ export async function previewVoice(
     pt: 'Era uma manhã clara de abril, e a cidade mal começava a acordar.',
   }[lang];
   if (engine === 'native') {
-    const s = deviceSpeak(sample, SPEECH_LANG[lang], voiceFor(lang, 'native'), getPrefs().rate, () => {}, onDone, (e) => {
+    const s = deviceSpeak(sample, SPEECH_LANG[lang], voice ?? voiceFor(lang, 'native'), getPrefs().rate, () => {}, onDone, (e) => {
       onDone();
       onError?.(`The device voice didn't play: ${e.message}`);
     });
@@ -607,7 +609,7 @@ export async function previewVoice(
   }
   let s: Synth;
   try {
-    s = await synthesize(engine, lang, sample);
+    s = await synthesize(engine, lang, sample, { voice });
   } catch (e) {
     onDone();
     throw e;

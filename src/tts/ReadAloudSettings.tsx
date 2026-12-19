@@ -124,14 +124,31 @@ function Usage({ engine }: { engine: EngineInfo }) {
   return null;
 }
 
-/** Choose a voice for an engine and language, and hear it. */
+/** Choose a voice for an engine and language in Settings, and hear it. */
 function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
+  useTtsPrefs();
+  return <VoiceSelect lang={lang} engine={engine} value={voiceFor(lang, engine)} onChange={(v) => setVoice(lang, engine, v)} />;
+}
+
+/**
+ * A voice list for an engine and language, with a preview: a short standard sample sentence
+ * (stored after its first play, so previewing again costs nothing).
+ */
+export function VoiceSelect({
+  lang,
+  engine,
+  value,
+  onChange,
+}: {
+  lang: Lang;
+  engine: EngineId;
+  value: string;
+  onChange: (voice: string) => void;
+}) {
   const [voices, setVoices] = useState<{ id: string; label: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const stopRef = useRef<(() => void) | null>(null);
-  const voice = voiceFor(lang, engine);
-  useTtsPrefs();
 
   useEffect(() => {
     let live = true;
@@ -149,7 +166,7 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
     };
   }, [lang, engine]);
 
-  useEffect(() => () => stopRef.current?.(), [lang, engine]);
+  useEffect(() => () => stopRef.current?.(), [lang, engine, value]);
 
   const preview = async () => {
     if (playing) return stopRef.current?.();
@@ -164,6 +181,7 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
           stopRef.current = null;
         },
         setError,
+        value,
       );
     } catch (e) {
       setPlaying(false);
@@ -173,12 +191,7 @@ function VoicePicker({ lang, engine }: { lang: Lang; engine: EngineId }) {
 
   return (
     <div className="tts-voice">
-      <select
-        aria-label="Voice"
-        value={voice}
-        disabled={!voices}
-        onChange={(e) => setVoice(lang, engine, e.target.value)}
-      >
+      <select aria-label="Voice" value={value} disabled={!voices} onChange={(e) => onChange(e.target.value)}>
         <option value="">{voices ? (voices.length ? 'Default voice' : 'Default voice (no others found)') : 'Loading voices…'}</option>
         {voices?.map((v) => (
           <option key={v.id} value={v.id}>

@@ -1743,13 +1743,11 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
             {tts.engine === 'native' ? (isNative ? 'Android voice' : 'Device voice') : engineInfo(tts.engine).name.replace(/^Google /, '')}
             {tts.lang ? ` · ${tts.lang.toUpperCase()}` : ''}
           </span>
-          {tts.engine !== 'native' && (
-            <button className="tts-btn" onClick={() => setSaveNarration(true)} aria-label="Download narration for offline listening">
-              <svg className="line" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 2.5v9M5 8l4 4 4-4M3 15h12" fill="none" />
-              </svg>
-            </button>
-          )}
+          <button className="tts-btn" onClick={() => setSaveNarration(true)} aria-label="Download narration for offline listening">
+            <svg className="line" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 2.5v9M5 8l4 4 4-4M3 15h12" fill="none" />
+            </svg>
+          </button>
           <button className="tts-btn" onClick={stopReading} aria-label="Stop reading aloud">
             ✕
           </button>

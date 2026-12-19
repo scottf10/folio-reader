@@ -10,6 +10,8 @@ import { audioChanged, keepAudio, putAudio } from './cache';
 import { FallBack, passageId, passageLang, passageLength, passages, synthesize, type Seg } from './narrator';
 import { charsUsed, engineInfo, getPrefs, requestsToday, voiceFor, type EngineId } from './prefs';
 import { canPlayOpus } from './opus';
+import { cloudKey } from './cloud';
+import { geminiKey } from '../ai/gemini';
 
 /**
  * Saving narration for offline listening: a chapter or a whole book, read by the voice chosen for
@@ -46,6 +48,24 @@ export async function currentSpec(bookId: string, edition: Lang | null = null): 
       error:
         'This language is read by the Android voice, which is spoken live and can’t be saved. Choose an online voice for it in Settings → Read Aloud.',
     };
+  return { bookId, edition, lang, engine, voice: voiceFor(lang, engine) };
+}
+
+/** Has the key an engine needs been added? */
+export const engineReady = (e: EngineId) => {
+  const n = engineInfo(e).needs;
+  return n === 'none' || (n === 'cloud' ? !!cloudKey() : !!geminiKey());
+};
+
+/**
+ * Where the download dialog starts: the book's language with the voice Read Aloud uses for it,
+ * or (when that's the device voice, which can't be saved) an online voice that's set up.
+ */
+export async function downloadSpec(bookId: string, edition: Lang | null = null): Promise<NarrationSpec | { error: string }> {
+  const lang = edition ?? (await textLang(bookId));
+  if (!lang) return { error: 'Folio can only save narration for books in English, Spanish or Portuguese.' };
+  let engine = getPrefs().langs[lang].engine;
+  if (engine === 'native') engine = engineReady('gemini-lite') ? 'gemini-lite' : 'standard';
   return { bookId, edition, lang, engine, voice: voiceFor(lang, engine) };
 }
 

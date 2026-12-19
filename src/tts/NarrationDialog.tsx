@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Dialog } from '../library/ui';
 import { fmtBytes, fmtDuration, fmtUsd } from '../library/format';
 import { LANGS, type Lang } from '../translate/translator';
-import { chapterList, currentSpec, estimate, startDownload, type Estimate, type NarrationSpec } from './downloads';
-import { engineInfo, getPrefs } from './prefs';
+import { chapterList, downloadSpec, engineReady, estimate, startDownload, type Estimate, type NarrationSpec } from './downloads';
+import { ENGINES, engineInfo, getPrefs, voiceFor, type EngineId } from './prefs';
+import { VoiceSelect } from './ReadAloudSettings';
 
 type Scope = 'book' | 'chapter' | 'pick';
 
@@ -27,7 +28,10 @@ export function NarrationDialog({
   onClose: () => void;
   onStarted?: (message: string) => void;
 }) {
-  const [spec, setSpec] = useState<NarrationSpec | null>(null);
+  const [base, setBase] = useState<NarrationSpec | null>(null);
+  // The voice to save with: starts as Read Aloud's, and can be changed here (Settings stay as they are).
+  const [choice, setChoice] = useState<{ engine: EngineId; voice: string } | null>(null);
+  const spec = useMemo<NarrationSpec | null>(() => (base && choice ? { ...base, ...choice } : base), [base, choice]);
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState<Scope>(chapter ? 'chapter' : 'book');
   const [chapters, setChapters] = useState<{ spine: number; label: string }[] | null>(null);
@@ -37,8 +41,8 @@ export function NarrationDialog({
 
   useEffect(() => {
     let live = true;
-    currentSpec(bookId, edition)
-      .then((s) => live && ('error' in s ? setError(s.error) : setSpec(s)))
+    downloadSpec(bookId, edition)
+      .then((s) => live && ('error' in s ? setError(s.error) : setBase(s)))
       .catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
     chapterList(bookId)
       .then((c) => live && setChapters(c))
@@ -72,6 +76,7 @@ export function NarrationDialog({
   }, [spec, key]);
 
   const info = spec && engineInfo(spec.engine);
+  const ready = !!spec && engineReady(spec.engine);
   const lackSpace = est?.available != null && est.bytes * 1.1 > est.available;
   const allStored = est && est.passages > 0 && est.storedPassages === est.passages;
 
@@ -96,7 +101,7 @@ export function NarrationDialog({
             Cancel
           </button>
           {!error && (
-            <button className="btn primary" disabled={!est || !est.passages || lackSpace} onClick={start}>
+            <button className="btn primary" disabled={!ready || !est || !est.passages || lackSpace} onClick={start}>
               {allStored ? 'Keep Offline' : 'Download'}
             </button>
           )}
@@ -109,11 +114,40 @@ export function NarrationDialog({
         <p className="settings-help">Checking the book…</p>
       ) : (
         <div className="narr-dialog">
-          <p className="narr-voice">
-            {info!.name} · {spec.voice ? spec.voice.replace(/^[a-z]{2}-[A-Z]{2}-/, '') : 'default voice'} ·{' '}
-            {LANGS.find((l) => l.code === spec.lang)?.name}
-            {edition ? ' (translation)' : ''}
-          </p>
+          <div className="narr-pick">
+            <label className="narr-model">
+              <span>
+                Voice model · {LANGS.find((l) => l.code === spec.lang)?.name}
+                {edition ? ' (translation)' : ''}
+              </span>
+              <select
+                className="text-input"
+                value={spec.engine}
+                onChange={(e) => {
+                  const engine = e.target.value as EngineId;
+                  setChoice({ engine, voice: voiceFor(spec.lang, engine) });
+                }}
+              >
+                {ENGINES.filter((e) => e.id !== 'native').map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                    {engineReady(e.id) ? '' : ' — needs a key'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <VoiceSelect
+              lang={spec.lang}
+              engine={spec.engine}
+              value={spec.voice}
+              onChange={(voice) => setChoice({ engine: spec.engine, voice })}
+            />
+            {!ready && (
+              <p className="ai-error">
+                {info!.name} needs your {info!.needs === 'cloud' ? 'Google Cloud' : 'Gemini'} key. Add it in Settings → Read Aloud.
+              </p>
+            )}
+          </div>
           <div className="seg narr-scope" role="radiogroup" aria-label="What to save">
             <button className={scope === 'book' ? 'on' : ''} onClick={() => setScope('book')}>
               Whole Book

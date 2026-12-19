@@ -704,3 +704,9 @@ button:disabled { cursor: default; opacity: .45; }
 .dl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-meta { color: var(--muted); font-size: .78rem; }
 .dialog:has(.dl-chapters) { width: min(460px, 100%); }
+.narr-pick { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.narr-model { display: flex; flex-direction: column; gap: 4px; font-size: .78rem; color: var(--muted); }
+.narr-model .text-input { padding: 8px 10px; font-size: .95rem; color: var(--ink); }
+.narr-pick .tts-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.narr-pick .tts-voice select { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: .95rem; }
+.narr-pick .tts-voice { margin: 0; padding: 0; }
