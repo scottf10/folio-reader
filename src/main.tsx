@@ -28,3 +28,10 @@ createRoot(document.getElementById('root')!).render(
     </CrashScreen>
   </StrictMode>,
 );
+
+// Once there is a library worth keeping, ask the browser not to clear it when space runs low.
+// (Android's app storage is already permanent; this matters for the browser version.)
+import('./library/db')
+  .then(({ db }) => db.books.count())
+  .then((n) => n > 0 && navigator.storage?.persist?.())
+  .catch(() => undefined);

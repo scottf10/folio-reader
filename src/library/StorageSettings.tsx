@@ -10,6 +10,8 @@ import { engineInfo, type EngineId } from '../tts/prefs';
 import { LANGS } from '../translate/translator';
 import { cleanOrphans, deleteImported } from '../audio/importAudio';
 import { closePlayer, currentTrackId } from '../audio/player';
+import { isNative } from '../native';
+import { BackupSection } from './BackupSection';
 
 const langName = (code?: string) => LANGS.find((l) => l.code === code)?.name ?? code ?? '';
 
@@ -123,13 +125,36 @@ export function StorageSettings({ onToast }: { onToast: (m: string) => void }) {
             </div>
           </dl>
           {u.device && (
-            <p className="settings-help small">
-              {fmtBytes(Math.max(0, u.device.quota - u.device.usage))} available to Folio on this device.
-              {persisted === false && ' Your browser may clear stored data when space runs low; the Android app keeps it.'}
-            </p>
+            <p className="settings-help small">{fmtBytes(Math.max(0, u.device.quota - u.device.usage))} available to Folio on this device.</p>
           )}
+          <p className={`settings-help small keep-status ${isNative || persisted ? 'safe' : 'risk'}`} data-testid="keep-status">
+            {isNative || persisted ? (
+              <>
+                <strong>Kept safe.</strong> Folio’s data stays on this device until you delete it.
+              </>
+            ) : (
+              <>
+                <strong>Not protected yet.</strong> This browser may clear Folio’s data when space runs low or after a
+                while unused (Safari on iPhone does after 7 days). Make a backup below, or add Folio to your home screen.{' '}
+                {persisted === false && (
+                  <button
+                    className="link"
+                    onClick={async () => {
+                      const ok = await navigator.storage?.persist?.().catch(() => false);
+                      setPersisted(!!ok);
+                      if (!ok) onToast('The browser didn’t allow it this time');
+                    }}
+                  >
+                    Ask to keep it
+                  </button>
+                )}
+              </>
+            )}
+          </p>
         </>
       )}
+
+      <BackupSection onToast={onToast} />
 
       {jobs.length > 0 && (
         <>

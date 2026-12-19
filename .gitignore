@@ -14,3 +14,5 @@ public/pdfjs/
 /vite.config.js
 /*.png
 src/**/*.js
+test-results
+playwright-report

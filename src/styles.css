@@ -715,3 +715,12 @@ button:disabled { cursor: default; opacity: .45; }
 .narr-pick .tts-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .narr-pick .tts-voice select { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: .95rem; }
 .narr-pick .tts-voice { margin: 0; padding: 0; }
+
+/* Backup & data protection (Settings → Storage & Downloads) */
+.keep-status strong { color: var(--ink); }
+.keep-status.risk { border-left: 3px solid #d08a2c; padding-left: 10px; }
+.keep-status .link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.backup-choice { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 12px; }
+.backup-progress { display: flex; flex-direction: column; gap: 6px; max-width: 360px; }
+.backup-progress small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.backup-error { color: #c0392b; }

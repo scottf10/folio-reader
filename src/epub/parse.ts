@@ -227,6 +227,15 @@ export async function openEpub(data: ArrayBuffer | Blob): Promise<Book> {
               : toTarget(href, h);
             a.setAttribute('href', `#folio:${t.spineIndex}:${t.fragment ?? ''}`);
           }
+          // Nothing in a book loads from the internet: a remote picture would tell its server who is
+          // reading what, and when. (Links stay; they open only when tapped.)
+          for (const el of Array.from(body.querySelectorAll('[src], [srcset], [poster], [href], [*|href]'))) {
+            if (el.localName === 'a') continue;
+            for (const attr of Array.from(el.attributes)) {
+              if (attr.name === 'srcset' || (/^(src|poster|href|xlink:href)$/.test(attr.name) && /^\s*(https?:)?\/\//i.test(attr.value)))
+                el.removeAttributeNode(attr);
+            }
+          }
           // Serialize as HTML (not XML) so empty elements like <a id="x"/> don't swallow what follows.
           const htmlDoc = document.implementation.createHTMLDocument('');
           for (const n of Array.from(body.childNodes)) htmlDoc.body.appendChild(htmlDoc.importNode(n, true));

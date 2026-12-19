@@ -270,6 +270,8 @@ export async function importEpub(file: Blob, name: string, extra: Partial<BookRe
     });
     // Ask the browser not to evict the library when storage runs low.
     navigator.storage?.persist?.().catch(() => undefined);
+    // Restored from a backup without its file: its place and highlights come back now.
+    await import('./backup').then((m) => m.claimPending(id)).catch(() => undefined);
     return { ok: true, id, title: book.title, duplicate: false };
   } catch (e) {
     return { ok: false, name, error: e instanceof Error ? e.message : 'it isn’t a readable EPUB or PDF file.' };
