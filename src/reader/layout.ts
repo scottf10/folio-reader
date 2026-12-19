@@ -131,3 +131,23 @@ export async function measureChapter(html: string, layout: PageLayout, s: Reader
   host.remove();
   return { html, pages, anchors, pageStarts };
 }
+
+/** Just the number of pages a chapter takes (for book-wide page numbers): one layout, nothing more. */
+export async function countPages(html: string, layout: PageLayout, s: ReaderSettings): Promise<number> {
+  await document.fonts.load(`${s.fontSize}px ${FONTS[s.font].css}`).catch(() => undefined);
+  const host = document.createElement('div');
+  host.className = 'measure';
+  for (const [k, v] of Object.entries(bookStyle(layout, s))) host.style.setProperty(k, String(v));
+  const cols = document.createElement('div');
+  cols.className = 'book-columns';
+  cols.innerHTML = html;
+  host.appendChild(cols);
+  document.body.appendChild(host);
+  try {
+    await Promise.all(Array.from(cols.querySelectorAll('img')).map((img) => img.decode().catch(() => undefined)));
+    const gap = layout.stride - layout.colWidth;
+    return Math.max(1, Math.round((cols.scrollWidth + gap) / layout.stride));
+  } finally {
+    host.remove();
+  }
+}

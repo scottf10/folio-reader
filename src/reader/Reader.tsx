@@ -11,7 +11,7 @@ import {
   type AnnotationRecord,
   type HighlightColor,
 } from '../library/db';
-import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLayout, type PageLayout } from './layout';
+import { bookStyle, computeLayout, countPages, measureChapter, pageForOffset, type ChapterLayout, type PageLayout } from './layout';
 import { findChapterLabel } from '../epub/toc';
 import { decorate, fullText, htmlText, indexText, offsetOf, rangeFor, wordAt } from './text';
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
@@ -1309,6 +1309,62 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // ---- Page numbers across the whole book ----
+  // Only chapters near the reader are laid out; the rest are counted quietly in the background
+  // (one at a time, never during a page turn) and remembered for this book, page size and type.
+  const countsKey = `folio.pageCounts.${bookId}`;
+  const pageCounts = useRef<{ key: string; counts: (number | null)[] }>({ key: '', counts: [] });
+  if (cacheKey && pageCounts.current.key !== cacheKey) {
+    let counts: (number | null)[] = book.spine.map(() => null);
+    try {
+      const saved = JSON.parse(localStorage.getItem(countsKey) ?? 'null') as { key: string; counts: (number | null)[] } | null;
+      if (saved?.key === cacheKey && saved.counts.length === book.spine.length) counts = saved.counts;
+    } catch {
+      // start again
+    }
+    pageCounts.current = { key: cacheKey, counts };
+  }
+  // Chapters already laid out for reading give their counts for free.
+  for (const [i, cl] of cache.current.map) pageCounts.current.counts[i] = cl.pages;
+  useEffect(() => {
+    if (!layout || fixed || !cacheKey) return;
+    let live = true;
+    const key = cacheKey;
+    const save = () => {
+      if (pageCounts.current.key === key) localStorage.setItem(countsKey, JSON.stringify(pageCounts.current));
+    };
+    const idle = (ms: number) =>
+      new Promise<void>((r) => setTimeout(() => ('requestIdleCallback' in window ? requestIdleCallback(() => r(), { timeout: 2000 }) : r()), ms));
+    (async () => {
+      await idle(1500);
+      let changed = 0;
+      for (let i = 0; i < book.spine.length && live; i++) {
+        if (pageCounts.current.counts[i] != null) continue;
+        while (live && (busy.current || turnRef.current)) await idle(400);
+        if (!live) return;
+        let html: string | undefined;
+        if (viewLang) {
+          // A translation: count only chapters already translated (never pay to count pages).
+          html = (await db.translations.get(`${bookId}:${viewLang}:${i}`))?.html;
+          if (!html) continue;
+        } else html = await book.loadChapter(i);
+        if (!live || pageCounts.current.key !== key) return;
+        const n = await countPages(html, layout, settings).catch(() => null);
+        if (!live || pageCounts.current.key !== key || n == null) return;
+        pageCounts.current.counts[i] = chapter(i)?.pages ?? n;
+        if (++changed % 8 === 0) save();
+        await idle(120);
+      }
+      save();
+      if (live) setVersion((v) => v + 1);
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+      save();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheKey, fixed]);
+
   // ---- Derived display info ----
   const runningHead = (spine: number) => {
     const label = findChapterLabel(book.toc, spine, fixed);
@@ -1319,6 +1375,31 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   const doneSize = book.spine.slice(0, loc.spine).reduce((s, x) => s + x.size, 0) + book.spine[loc.spine].size * loc.frac;
   const percent = Math.round((doneSize / totalSize) * 100);
   const pagesLeft = cur ? Math.max(0, cur.pages - page - step) : 0;
+  const bookPage = (spine: number, pg: number): number | null => {
+    if (fixed) return spine + 1;
+    let n = 0;
+    for (let i = 0; i < spine; i++) {
+      const c = chapter(i)?.pages ?? pageCounts.current.counts[i];
+      if (c == null) return null;
+      n += c;
+    }
+    return n + pg + 1;
+  };
+  const totalPages = (() => {
+    if (fixed) return book.spine.length;
+    let n = 0;
+    for (let i = 0; i < book.spine.length; i++) {
+      const c = chapter(i)?.pages ?? pageCounts.current.counts[i];
+      if (c == null) return null;
+      n += c;
+    }
+    return n;
+  })();
+  /** "47 of 612" at the foot of a page: its place in the whole book once every chapter is counted */
+  const pageLabelFor = (pos: { spine: number; page: number }) => {
+    const n = totalPages != null ? bookPage(pos.spine, pos.page) : null;
+    return n != null ? `${n} of ${totalPages}` : undefined;
+  };
   const atEnd = !!cur && (fixedSpread ? spreadNext(viewSpine) >= book.spine.length : loc.spine === book.spine.length - 1 && page + step >= cur.pages);
 
   const onProgressRef = useRef(onProgress);
@@ -1434,7 +1515,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
                 page={pos.page}
                 layout={layout}
                 runningHead={blank ? '' : runningHeadFor(pos, side)}
-                pageLabel={fixed ? `${pos.spine + 1} of ${book.spine.length}` : undefined}
+                pageLabel={blank ? undefined : pageLabelFor(pos)}
                 role={role}
                 side={side}
                 blank={blank}
@@ -1459,7 +1540,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
                           page={backPage.page}
                           layout={layout}
                           runningHead={runningHeadFor(backPage, curlSpread ? 'left' : 'single')}
-                          pageLabel={fixed ? `${backPage.spine + 1} of ${book.spine.length}` : undefined}
+                          pageLabel={pageLabelFor(backPage)}
                           role="flap"
                           side="single"
                           blank={false}
@@ -1617,9 +1698,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
               ? fixedSpread && viewSpine > 0 && hasSpine(viewSpine + 1)
                 ? `Pages ${viewSpine + 1}–${viewSpine + 2} of ${book.spine.length}`
                 : `Page ${viewSpine + 1} of ${book.spine.length}`
-              : pagesLeft === 0
-                ? 'Last page in chapter'
-                : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`}
+              : `${totalPages != null && bookPage(viewSpine, page) != null ? `Page ${bookPage(viewSpine, page)} of ${totalPages} · ` : ''}${
+                  pagesLeft === 0 ? 'Last page in chapter' : `${pagesLeft} page${pagesLeft === 1 ? '' : 's'} left in chapter`
+                }`}
           <span>{percent}%</span>
         </div>
       </footer>
