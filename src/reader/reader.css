@@ -840,6 +840,7 @@
   background: none; color: inherit; font: inherit; font-size: 15px; cursor: pointer;
 }
 .tts-btn svg { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.tts-btn svg.line { fill: none; stroke-width: 1.8; }
 .tts-btn.skip15 svg { stroke-width: 0; }
 .tts-btn.skip15 svg path[fill="none"] { fill: none; stroke-width: 1.7; }
 .tts-btn.play { background: var(--accent, #2e7d32); color: #fff; width: 42px; height: 42px; }

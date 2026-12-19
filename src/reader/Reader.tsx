@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import type { Book, TocItem } from '../epub/parse';
+import type { Book } from '../epub/parse';
 import { holdPdfRendering } from '../epub/pdf';
 import {
   addBookmark,
@@ -12,7 +12,8 @@ import {
   type HighlightColor,
 } from '../library/db';
 import { bookStyle, computeLayout, measureChapter, pageForOffset, type ChapterLayout, type PageLayout } from './layout';
-import { decorate, fullText, indexText, offsetOf, rangeFor, wordAt } from './text';
+import { findChapterLabel } from '../epub/toc';
+import { decorate, fullText, htmlText, indexText, offsetOf, rangeFor, wordAt } from './text';
 import { NoteEditor, SelectionLayer, SelectionMenu, type Rect } from './Selection';
 import { annotationsMarkdown, shareMarkdown } from './exportNotes';
 import { isNative, onBack, setBarsForBackground, setImmersive, shareText } from '../native';
@@ -28,7 +29,10 @@ import { useReaderSettings, THEMES } from './settings';
 import { SettingsPanel } from './SettingsPanel';
 import { TocPanel } from './TocPanel';
 import { Narrator, type NarratorState } from '../tts/narrator';
-import { engineInfo, getPrefs, setPrefs } from '../tts/prefs';
+import { engineInfo, getPrefs, setPrefs, type EngineId } from '../tts/prefs';
+import { SkipIcon } from '../audio/SkipIcon';
+import { pause as pauseAudiobook } from '../audio/player';
+import { NarrationDialog } from '../tts/NarrationDialog';
 import { logEvent, trail } from '../diag/log';
 
 interface Pos {
@@ -121,9 +125,11 @@ interface ReaderProps {
   /** Called (debounced) as the reading position changes. */
   onProgress?: (loc: Loc, progress: number, atEnd: boolean) => void;
   onClose: () => void;
+  /** Start Read Aloud once the book is showing */
+  listen?: boolean;
 }
 
-export default function Reader({ book, bookId, initialLoc, onProgress, onClose }: ReaderProps) {
+export default function Reader({ book, bookId, initialLoc, onProgress, onClose, listen }: ReaderProps) {
   const [settings, updateSettings] = useReaderSettings();
   useEffect(() => {
     trail(`opened “${book.title}” (${book.spine.length} chapters${book.fixedLayout ? ', PDF' : ''})`);
@@ -1085,13 +1091,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   ensureRef.current = ensure;
   if (!narrator.current)
     narrator.current = new Narrator({
+      bookId,
+      savedVoice: () => savedVoiceRef.current,
       chapterText: async (spine) => {
         if (spine >= book.spine.length) return null;
         const cl = await ensureRef.current(spine);
         if (!cl) return null;
-        const t = document.createElement('template');
-        t.innerHTML = cl.html;
-        return fullText(indexText(t.content));
+        return htmlText(cl.html);
       },
       onWord: (spine, start, end, sStart, sEnd) => setTtsWord(start < 0 ? null : { spine, start, end, sStart, sEnd }),
       onState: (s) => setTts(s.active ? s : null),
@@ -1106,14 +1112,37 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     if (!cur) return;
     const [s] = pageRange(curPos);
     setChrome(false);
+    pauseAudiobook();
     narrator.current!.start(curPos.spine, Number.isFinite(s) ? s : 0, readingLang, book.language || 'en-US');
   };
   /** Read just the selection aloud. */
   const readSelection = (s: Sel) => {
     clearSel();
+    pauseAudiobook();
     narrator.current!.start(s.spine, s.start, readingLang, book.language || 'en-US', s.end);
   };
   const stopReading = () => narrator.current?.stop();
+  // Opened with "Listen": start reading aloud from the saved place once the page is ready.
+  const listenStarted = useRef(false);
+  useEffect(() => {
+    if (!listen || listenStarted.current || !cur) return;
+    const t = setTimeout(() => {
+      listenStarted.current = true;
+      startReading();
+    }, 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listen, cur]);
+  /** Saved narration for the text being read: Read Aloud uses its voice, so the saved audio plays. */
+  const tracks = useLiveQuery(() => db.audioTracks.where('bookId').equals(bookId).toArray(), [bookId], []);
+  const savedVoiceRef = useRef<{ lang: Lang; engine: EngineId; voice: string } | null>(null);
+  savedVoiceRef.current = (() => {
+    const mine = tracks
+      .filter((t) => t.kind === 'narration' && t.engine && (t.edition ?? null) === (viewLang ?? null) && Object.keys(t.saved ?? {}).length)
+      .sort((a, b) => Object.keys(b.saved ?? {}).length - Object.keys(a.saved ?? {}).length)[0];
+    return mine ? { lang: mine.lang as Lang, engine: mine.engine as EngineId, voice: mine.voice ?? '' } : null;
+  })();
+  const [saveNarration, setSaveNarration] = useState(false);
   /** Feedback for a tap that moved Read Aloud: the sentence pops, and a ripple where the finger was */
   const [tapPulse, setTapPulse] = useState<{ key: number; lines: Rect[]; x: number; y: number } | null>(null);
   useEffect(() => {
@@ -1468,6 +1497,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         )}
       </div>
 
+      {saveNarration && (
+        <NarrationDialog
+          bookId={bookId}
+          edition={viewLang}
+          chapter={{ spine: ttsWord?.spine ?? curPos.spine, label: chapterLabel(ttsWord?.spine ?? curPos.spine) }}
+          onClose={() => setSaveNarration(false)}
+          onStarted={(m) => setToast(m)}
+        />
+      )}
       {tapPulse && (
         <div key={tapPulse.key} className="tts-pulse-layer" aria-hidden="true">
           {tapPulse.lines.length > 0 && (
@@ -1613,6 +1651,13 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
             {tts.engine === 'native' ? (isNative ? 'Android voice' : 'Device voice') : engineInfo(tts.engine).name.replace(/^Google /, '')}
             {tts.lang ? ` · ${tts.lang.toUpperCase()}` : ''}
           </span>
+          {tts.engine !== 'native' && (
+            <button className="tts-btn" onClick={() => setSaveNarration(true)} aria-label="Download narration for offline listening">
+              <svg className="line" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M9 2.5v9M5 8l4 4 4-4M3 15h12" fill="none" />
+              </svg>
+            </button>
+          )}
           <button className="tts-btn" onClick={stopReading} aria-label="Stop reading aloud">
             ✕
           </button>
@@ -1681,20 +1726,6 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
  * The contents entry for a chapter. With `nearest` (PDFs, where each page is a "chapter"),
  * the last entry that starts at or before it: page 8 belongs to a chapter that began on page 5.
  */
-function findChapterLabel(items: TocItem[], spine: number, nearest = false): string | undefined {
-  let best: string | undefined;
-  let bestAt = -1;
-  const walk = (list: TocItem[]) => {
-    for (const it of list) {
-      if (it.spineIndex === spine && bestAt !== spine) [best, bestAt] = [it.label, spine];
-      else if (nearest && it.spineIndex != null && it.spineIndex < spine && it.spineIndex > bestAt) [best, bestAt] = [it.label, it.spineIndex];
-      walk(it.children);
-    }
-  };
-  walk(items);
-  return best;
-}
-
 function TranslateIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1714,17 +1745,3 @@ function HeadphonesIcon() {
   );
 }
 
-/** The 15-second jump: a circling arrow with "15" inside (back turns left, forward turns right). */
-function SkipIcon({ dir }: { dir: 1 | -1 }) {
-  return (
-    <svg width="26" height="26" viewBox="0 0 22 22" aria-hidden="true" className="skip-icon">
-      <g transform={dir > 0 ? 'translate(22 0) scale(-1 1)' : undefined}>
-        <path d="M11 4.2A7.6 7.6 0 1 1 4.4 8" fill="none" strokeWidth="1.7" strokeLinecap="round" />
-        <path d="M7.6 4.2 11.4 1.9v4.6z" stroke="none" />
-      </g>
-      <text x="11" y="15" textAnchor="middle" fontSize="7.4" fontWeight="700" stroke="none" fontFamily="system-ui, Roboto, sans-serif">
-        15
-      </text>
-    </svg>
-  );
-}

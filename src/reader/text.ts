@@ -129,3 +129,10 @@ export function decorate(html: string, decorations: Decoration[]): string {
   }
   return tpl.innerHTML;
 }
+
+/** A chapter's plain text from its HTML, with the same character offsets the reader uses. */
+export function htmlText(html: string): string {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  return fullText(indexText(t.content));
+}

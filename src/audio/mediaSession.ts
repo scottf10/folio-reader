@@ -1,0 +1,117 @@
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { isNative } from '../native';
+
+/**
+ * Lock-screen and notification controls for whatever Folio is playing.
+ *
+ * On Android, Folio's own native plugin (FolioMediaPlugin.java) shows a media notification and
+ * keeps the app running in the background while audio plays. In browsers (Safari on iPhone
+ * included) the standard Media Session API does the same.
+ */
+
+export type MediaAction = 'play' | 'pause' | 'toggle' | 'seekbackward' | 'seekforward' | 'next' | 'previous' | 'seekto' | 'stop';
+
+export interface NowPlaying {
+  title: string;
+  artist: string;
+  album: string;
+  /** A data: or blob: URL */
+  artwork?: string;
+  playing: boolean;
+  /** Seconds */
+  position: number;
+  duration: number;
+  rate: number;
+}
+
+interface FolioMediaPlugin {
+  update(o: {
+    title: string;
+    artist: string;
+    album: string;
+    artwork?: string;
+    playing: boolean;
+    position: number;
+    duration: number;
+    rate: number;
+  }): Promise<void>;
+  stop(): Promise<void>;
+  addListener(event: 'action', fn: (e: { action: MediaAction; position?: number }) => void): Promise<PluginListenerHandle>;
+}
+
+// The plugin object is a proxy: never return it from an async function or resolve a promise with it.
+const Native = isNative ? registerPlugin<FolioMediaPlugin>('FolioMedia') : null;
+
+let handler: ((a: MediaAction, position?: number) => void) | null = null;
+let nativeListening = false;
+let lastArtwork: string | undefined;
+
+export function onMediaAction(fn: (a: MediaAction, position?: number) => void) {
+  handler = fn;
+  if (Native && !nativeListening) {
+    nativeListening = true;
+    Native.addListener('action', (e) => handler?.(e.action, e.position)).catch(() => (nativeListening = false));
+  }
+  const ms = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined;
+  if (!ms || Native) return;
+  const set = (a: MediaSessionAction, f: MediaSessionActionHandler) => {
+    try {
+      ms.setActionHandler(a, f);
+    } catch {
+      /* not supported here */
+    }
+  };
+  set('play', () => handler?.('play'));
+  set('pause', () => handler?.('pause'));
+  set('seekbackward', () => handler?.('seekbackward'));
+  set('seekforward', () => handler?.('seekforward'));
+  set('previoustrack', () => handler?.('previous'));
+  set('nexttrack', () => handler?.('next'));
+  set('seekto', (d) => handler?.('seekto', d.seekTime));
+  set('stop', () => handler?.('stop'));
+}
+
+let lastSent = '';
+export function setMedia(np: NowPlaying) {
+  if (Native) {
+    // Only send what changed (position updates are frequent; the picture isn't).
+    const key = JSON.stringify({ ...np, position: Math.round(np.position), artwork: np.artwork?.length });
+    if (key === lastSent) return;
+    lastSent = key;
+    const sendArt = np.artwork !== lastArtwork;
+    lastArtwork = np.artwork;
+    Native.update({ ...np, artwork: sendArt ? np.artwork : undefined }).catch(() => undefined);
+    return;
+  }
+  const ms = navigator.mediaSession;
+  if (!ms || typeof MediaMetadata === 'undefined') return;
+  if (np.artwork !== lastArtwork || ms.metadata?.title !== np.title) {
+    lastArtwork = np.artwork;
+    ms.metadata = new MediaMetadata({
+      title: np.title,
+      artist: np.artist,
+      album: np.album,
+      artwork: np.artwork ? [{ src: np.artwork, sizes: '384x384', type: 'image/jpeg' }] : [],
+    });
+  }
+  ms.playbackState = np.playing ? 'playing' : 'paused';
+  try {
+    if (np.duration > 0) ms.setPositionState({ duration: np.duration, position: Math.min(np.position, np.duration), playbackRate: np.rate });
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearMedia() {
+  lastSent = '';
+  lastArtwork = undefined;
+  if (Native) {
+    Native.stop().catch(() => undefined);
+    return;
+  }
+  const ms = navigator.mediaSession;
+  if (ms) {
+    ms.metadata = null;
+    ms.playbackState = 'none';
+  }
+}

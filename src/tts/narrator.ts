@@ -2,7 +2,8 @@ import type { Lang } from '../translate/translator';
 import { detectLang } from '../translate/detect';
 import { pcmToWav, resolveTimes, type Synth } from './audio';
 import { isNative } from '../native';
-import { audioId, getAudio, putAudio } from './cache';
+import { audioId, getAudio, putAudio, type AudioOrigin } from './cache';
+import { compressSpeech } from './opus';
 import { cloudKey, cloudSynth } from './cloud';
 import { deviceSpeak, type Speaking } from './device';
 import { geminiSynth } from './geminiTts';
@@ -17,6 +18,10 @@ import { SPEECH_LANG, engineInfo, getPrefs, overFreeLimit, recordUse, voiceFor, 
  */
 
 export interface NarratorHost {
+  /** The library entry being read (spoken audio is noted against it, so it can be saved later) */
+  bookId?: string;
+  /** Saved narration for this book: its voice is used for its language, so the saved audio plays */
+  savedVoice?(): { lang: Lang; engine: EngineId; voice: string } | null;
   /** A chapter's plain text, offsets matching the reader's (null past the end of the book) */
   chapterText(spine: number): Promise<string | null>;
   /** The word being spoken, and the sentence it's in (start === -1: none) */
@@ -37,7 +42,7 @@ export interface NarratorState {
   fellBackFrom?: EngineId;
 }
 
-interface Seg {
+export interface Seg {
   spine: number;
   start: number;
   end: number;
@@ -77,16 +82,32 @@ export function passages(text: string, spine: number, max: number): Seg[] {
   return out;
 }
 
-class FallBack extends Error {}
+/** An online voice can't be used now (no key, offline, free limit): Android's voice takes over. */
+export class FallBack extends Error {}
 
 const needsKey = (e: EngineId) => engineInfo(e).needs;
 /** Passage length for each engine: short for the device voice (quick to stop and restart), longer online. */
-const passageLength = (e: EngineId) => (e === 'native' ? 350 : e === 'standard' ? 1100 : 1500);
+export const passageLength = (e: EngineId) => (e === 'native' ? 350 : e === 'standard' ? 1100 : 1500);
 
-/** Fetch (or load from the cache) an online voice's audio for a passage. */
-async function synthesize(engine: EngineId, lang: Lang, text: string, signal?: AbortSignal): Promise<Synth> {
-  const voice = voiceFor(lang, engine);
-  const id = await audioId([engine, voice, lang, text]);
+/** The language a passage is read in: its own when it's clearly another (a quotation), else the book's. */
+export const passageLang = (text: string, bookLang: Lang | null): Lang | null => (text.length > 60 ? detectLang(text) : null) ?? bookLang;
+
+/** The stored-audio id of a passage spoken by an engine and voice. Same text, voice and engine: same audio. */
+export const passageId = (engine: EngineId, voice: string, lang: Lang, text: string) => audioId([engine, voice, lang, text]);
+
+/**
+ * Fetch (or load from the cache) an online voice's audio for a passage. `origin` notes the book
+ * and chapter it's for; `track`: store it as part of that saved narration track.
+ */
+export async function synthesize(
+  engine: EngineId,
+  lang: Lang,
+  text: string,
+  opts: { signal?: AbortSignal; origin?: AudioOrigin; track?: string; voice?: string } = {},
+): Promise<Synth> {
+  const { signal, origin, track } = opts;
+  const voice = opts.voice ?? voiceFor(lang, engine);
+  const id = await passageId(engine, voice, lang, text);
   const cached = await getAudio(id);
   if (cached) return cached;
   if (needsKey(engine) === 'cloud' && !cloudKey()) throw new FallBack(`${engineInfo(engine).name} needs a Google Cloud key`);
@@ -101,8 +122,10 @@ async function synthesize(engine: EngineId, lang: Lang, text: string, signal?: A
   } else {
     s = await geminiSynth(engine, voice, text, signal);
     recordUse(engine, text.length);
+    // Gemini sends uncompressed audio: store it as Opus, a twelfth of the size.
+    s = { ...s, audio: await compressSpeech(s.audio) };
   }
-  await putAudio(id, s);
+  await putAudio(id, s, origin, track);
   return s;
 }
 
@@ -290,11 +313,18 @@ export class Narrator {
 
   /** The engine for a language: the one chosen in Settings, or Android's after a fallback. */
   private engineFor(l: Lang | null): EngineId {
-    return this.fellBackFrom || !l ? 'native' : getPrefs().langs[l].engine;
+    if (this.fellBackFrom || !l) return 'native';
+    const saved = this.host.savedVoice?.();
+    return saved && saved.lang === l ? saved.engine : getPrefs().langs[l].engine;
+  }
+  /** The voice for a language and engine: the saved narration's, when it matches */
+  private voiceFor(l: Lang, engine: EngineId): string | undefined {
+    const saved = this.host.savedVoice?.();
+    return saved && saved.lang === l && saved.engine === engine ? saved.voice : undefined;
   }
   /** A passage's language: its own when it's clearly another (a quotation), else the book's. */
   private langOf(seg: Seg): Lang | null {
-    return (seg.text.length > 60 ? detectLang(seg.text) : null) ?? this.bookLang;
+    return passageLang(seg.text, this.bookLang);
   }
 
   /** Sentence boundaries of each passage (chapter offsets), for highlighting the sentence being read */
@@ -440,7 +470,10 @@ export class Narrator {
   private fetch(seg: Seg, engine: EngineId, lang: Lang): Promise<Synth> {
     const k = `${engine}:${lang}:${seg.spine}:${seg.start}:${seg.end}`;
     if (!this.inflight.has(k)) {
-      const p = synthesize(engine, lang, seg.text);
+      const p = synthesize(engine, lang, seg.text, {
+        origin: this.host.bookId ? { bookId: this.host.bookId, spine: seg.spine } : undefined,
+        voice: this.voiceFor(lang, engine),
+      });
       this.inflight.set(k, p);
       p.catch(() => undefined).finally(() => setTimeout(() => this.inflight.delete(k), 60_000));
     }

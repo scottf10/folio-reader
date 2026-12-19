@@ -26,6 +26,16 @@ import { AiSettings } from '../ai/KeySetup';
 import { ReadAloudSettings } from '../tts/ReadAloudSettings';
 import { DiagnosticsSettings } from '../diag/DiagnosticsSettings';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
+import { FILTERS, assetsOf, hasText, passes, savedChapters, useLibraryAssets, type BookAssets, type Filter } from './assets';
+import { fmtBytes, fmtDuration } from './format';
+import { EditDetails } from './EditDetails';
+import { StorageSettings } from './StorageSettings';
+import { AUDIO_ACCEPT, isAudioFile } from '../audio/importAudio';
+import { AudioImportDialog } from '../audio/AudioImportDialog';
+import { PlayerLayer, showPlayer } from '../audio/PlayerScreen';
+import { openAudiobook } from '../audio/player';
+import { NarrationDialog } from '../tts/NarrationDialog';
+import { LANGS } from '../translate/translator';
 
 type View =
   | { kind: 'all' }
@@ -34,7 +44,8 @@ type View =
   | { kind: 'finished' }
   | { kind: 'collection'; id: string }
   | { kind: 'notes' }
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  | { kind: 'storage' };
 type Sort = 'recent' | 'title' | 'author' | 'progress' | 'added' | 'shelf';
 
 const BUILT_IN: { view: View; label: string; icon: IconName }[] = [
@@ -72,10 +83,15 @@ type Modal =
   | { type: 'rename'; collection: CollectionRecord }
   | { type: 'deleteCollection'; collection: CollectionRecord }
   | { type: 'deleteBooks'; ids: string[] }
-  | { type: 'pickCollection'; ids: string[] };
+  | { type: 'pickCollection'; ids: string[] }
+  | { type: 'importAudio'; files: File[]; attachTo?: string }
+  | { type: 'details'; book: BookRecord }
+  | { type: 'narration'; bookId: string };
 
-export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) => void }) {
+export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, listen?: boolean) => void }) {
   const books = useLiveQuery(() => db.books.toArray(), []);
+  const assets = useLibraryAssets();
+  const [filter, setFilter] = usePref<Filter>('folio.filter', 'all');
   const highlightCount = useLiveQuery(() => db.annotations.filter((a) => a.kind === 'highlight').count(), [], 0);
   const collections = useLiveQuery(() => db.collections.orderBy('createdAt').toArray(), [], [] as CollectionRecord[]);
 
@@ -90,6 +106,9 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
   const [dragging, setDragging] = useState(false);
   const [offerLanguages, setOfferLanguages] = useState(shouldOfferLanguages);
   const fileRef = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLInputElement>(null);
+  /** "Add Audiobook…" from a book's menu: the files picked join that book */
+  const attachRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!toast) return;
@@ -122,7 +141,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       ? true
       : v.kind === 'collection'
         ? b.collections.includes(v.id)
-        : v.kind === 'notes' || v.kind === 'settings'
+        : v.kind === 'notes' || v.kind === 'settings' || v.kind === 'storage'
           ? false
           : b.status === v.kind;
 
@@ -130,7 +149,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
     if (!books) return [];
     const q = query.trim().toLowerCase();
     const list = books.filter(
-      (b) => inView(b, view) && (!q || b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q)),
+      (b) => inView(b, view) && passes(filter, b, assetsOf(assets, b.id)) && (!q || b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q)),
     );
     const cmp: Record<Sort, (a: BookRecord, b: BookRecord) => number> = {
       recent: (a, b) => recency(b) - recency(a),
@@ -141,7 +160,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
       shelf: shelfCompare,
     };
     return list.sort(cmp[sort]);
-  }, [books, view, query, sort]);
+  }, [books, view, query, sort, filter, assets]);
 
   const viewTitle =
     view.kind === 'collection'
@@ -150,13 +169,19 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
         ? 'Highlights & Notes'
         : view.kind === 'settings'
           ? 'Settings'
+          : view.kind === 'storage'
+            ? 'Storage & Downloads'
         : BUILT_IN.find((b) => sameView(b.view, view))!.label;
   const count = (v: View) => books?.filter((b) => inView(b, v)).length ?? 0;
 
   // ---- Import ----
   const importFiles = async (files: FileList | File[] | null) => {
     if (!files?.length) return;
-    const list = Array.from(files);
+    const all = Array.from(files);
+    const audio = all.filter(isAudioFile);
+    const list = all.filter((f) => !isAudioFile(f));
+    if (audio.length) setModal({ type: 'importAudio', files: audio });
+    if (!list.length) return;
     setToast(list.length > 1 ? `Adding ${list.length} books…` : 'Adding book…');
     const results = [];
     for (const f of list) results.push(await importEpub(f, f.name));
@@ -190,7 +215,19 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
     });
   const selIds = selected ? [...selected] : [];
 
-  const onBookTap = (b: BookRecord) => (selected ? toggleSelect(b.id) : onOpen(b.id));
+  /** Open an entry: read it, or (an audiobook with no text) listen to it */
+  const listen = async (b: BookRecord) => {
+    const a = assetsOf(assets, b.id);
+    try {
+      if (a.imported[0]) {
+        await openAudiobook(a.imported[0].id);
+        showPlayer(true);
+      } else if (hasText(b)) onOpen(b.id, undefined, true);
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const onBookTap = (b: BookRecord) => (selected ? toggleSelect(b.id) : hasText(b) ? onOpen(b.id) : listen(b));
   const openBookMenu = (b: BookRecord, x: number, y: number) => setMenu({ type: 'book', book: b, at: { x, y } });
 
   // ---- Bookshelf: books in the order you arrange them ----
@@ -296,6 +333,13 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           )}
           <div className="nav-bottom">
             <button
+              className={`nav-item ${view.kind === 'storage' ? 'active' : ''}`}
+              onClick={() => setView({ kind: 'storage' })}
+            >
+              <span className="nav-icon"><Icon name="storage" /></span>
+              <span className="nav-name">Storage &amp; Downloads</span>
+            </button>
+            <button
               className={`nav-item ${view.kind === 'settings' ? 'active' : ''}`}
               onClick={() => setView({ kind: 'settings' })}
             >
@@ -306,7 +350,14 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
         </nav>
       </aside>
 
-      {view.kind === 'settings' ? (
+      {view.kind === 'storage' ? (
+        <main className="content">
+          <header className="toolbar">
+            <h1>Storage &amp; Downloads</h1>
+          </header>
+          <StorageSettings onToast={setToast} />
+        </main>
+      ) : view.kind === 'settings' ? (
         <main className="content">
           <header className="toolbar">
             <h1>Settings</h1>
@@ -315,6 +366,16 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           <AiSettings />
           <ReadAloudSettings />
           <TranslationSettings />
+          <section className="settings-section">
+            <h2>Storage &amp; Downloads</h2>
+            <p className="settings-help">
+              See what books, translations, audiobooks and saved narration take up, set the temporary audio cache
+              limit, and manage downloads.
+            </p>
+            <button className="btn" onClick={() => setView({ kind: 'storage' })}>
+              Open Storage &amp; Downloads
+            </button>
+          </section>
           <DiagnosticsSettings onToast={setToast} />
         </main>
       ) : view.kind === 'notes' ? (
@@ -348,7 +409,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
                   Select
                 </button>
                 <button className="primary" onClick={() => fileRef.current?.click()}>
-                  + Add Books
+                  + Add
                 </button>
               </>
             ) : (
@@ -359,11 +420,23 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
             <input
               ref={fileRef}
               type="file"
-              accept=".epub,.pdf,application/epub+zip,application/pdf"
+              accept={`.epub,.pdf,application/epub+zip,application/pdf,${AUDIO_ACCEPT}`}
               multiple
               hidden
               onChange={(e) => {
                 importFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={audioRef}
+              type="file"
+              accept={AUDIO_ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []).filter(isAudioFile);
+                if (files.length) setModal({ type: 'importAudio', files, attachTo: attachRef.current });
                 e.target.value = '';
               }}
             />
@@ -398,23 +471,39 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
             </div>
           </div>
   
+          <div className="chips" role="tablist" aria-label="Show">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                role="tab"
+                aria-selected={filter === f.id}
+                className={`chip ${filter === f.id ? 'on' : ''}`}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
           {continueBook && continueBook.progress > 0 && !selected && (
-            <section className="continue" onClick={() => onOpen(continueBook.id)}>
+            <section className="continue" onClick={() => onBookTap(continueBook)}>
               <Cover book={continueBook} />
               <div className="continue-info">
-                <div className="continue-label">Continue Reading</div>
+                <div className="continue-label">{hasText(continueBook) ? 'Continue Reading' : 'Continue Listening'}</div>
                 <div className="continue-title">{continueBook.title}</div>
                 <div className="continue-author">{continueBook.author}</div>
                 <div className="bar">
                   <div style={{ width: `${Math.round(continueBook.progress * 100)}%` }} />
                 </div>
-                <div className="continue-pct">{Math.round(continueBook.progress * 100)}% read</div>
+                <div className="continue-pct">
+                  {Math.round(continueBook.progress * 100)}% {hasText(continueBook) ? 'read' : 'listened'}
+                </div>
               </div>
             </section>
           )}
   
           {books === undefined ? null : shown.length === 0 ? (
-            <EmptyState view={view} query={query} onAdd={() => fileRef.current?.click()} />
+            <EmptyState view={view} query={query} filter={filter} onAdd={() => fileRef.current?.click()} />
           ) : (
             <section
               ref={shelf.sectionRef}
@@ -425,6 +514,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
                 <BookItem
                   key={b.id}
                   book={b}
+                  assets={assetsOf(assets, b.id)}
                   layout={layout}
                   lifted={shelf.ghost?.id === b.id}
                   selecting={!!selected}
@@ -441,7 +531,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
               style={{ left: shelf.ghost.x, top: shelf.ghost.y, width: shelf.ghost.width }}
               aria-hidden="true"
             >
-              <BookItem book={ghostBook} layout={layout} selecting={false} selected={false} onTap={() => {}} onMenu={() => {}} />
+              <BookItem book={ghostBook} assets={assetsOf(assets, ghostBook.id)} layout={layout} selecting={false} selected={false} onTap={() => {}} onMenu={() => {}} />
             </div>
           )}
         </main>
@@ -489,6 +579,36 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
             <div className="menu-title">{menu.book.title}</div>
             <div className="menu-sub">{menu.book.author}</div>
           </div>
+          {hasText(menu.book) && (
+            <MenuItem icon="📖" onClick={() => (onOpen(menu.book.id), setMenu(null))}>
+              Read
+            </MenuItem>
+          )}
+          {(assetsOf(assets, menu.book.id).imported.length > 0 || hasText(menu.book)) && (
+            <MenuItem icon="🎧" onClick={() => (listen(menu.book), setMenu(null))}>
+              {assetsOf(assets, menu.book.id).imported.length ? 'Listen to Audiobook' : 'Listen (Read Aloud)'}
+            </MenuItem>
+          )}
+          {hasText(menu.book) && (
+            <MenuItem icon="⤓" onClick={() => (setModal({ type: 'narration', bookId: menu.book.id }), setMenu(null))}>
+              Download Narration…
+            </MenuItem>
+          )}
+          {hasText(menu.book) && !assetsOf(assets, menu.book.id).imported.length && (
+            <MenuItem
+              icon="♪"
+              onClick={() => {
+                attachRef.current = menu.book.id;
+                setMenu(null);
+                audioRef.current?.click();
+              }}
+            >
+              Add Audiobook…
+            </MenuItem>
+          )}
+          <MenuItem icon="✎" onClick={() => (setModal({ type: 'details', book: menu.book }), setMenu(null))}>
+            Edit Details…
+          </MenuItem>
           {menu.book.status === 'want' ? (
             <MenuItem icon="☆" onClick={() => (setStatus([menu.book.id], menu.book.progress > 0 ? 'reading' : 'none'), setMenu(null))}>
               Remove from Want to Read
@@ -660,14 +780,83 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
         />
       )}
 
-      {dragging && <div className="drop-hint">Drop EPUB or PDF files to add them</div>}
+      {modal?.type === 'importAudio' && (
+        <AudioImportDialog
+          files={modal.files}
+          books={books ?? []}
+          attachTo={modal.attachTo}
+          onClose={() => ((attachRef.current = undefined), setModal(null))}
+          onDone={(m) => {
+            attachRef.current = undefined;
+            setModal(null);
+            setToast(m);
+          }}
+        />
+      )}
+      {modal?.type === 'details' && (
+        <EditDetails book={modal.book} books={books ?? []} onClose={() => setModal(null)} onToast={setToast} />
+      )}
+      {modal?.type === 'narration' && (
+        <NarrationDialog
+          bookId={modal.bookId}
+          onClose={() => setModal(null)}
+          onStarted={(m) => {
+            setModal(null);
+            setToast(m);
+          }}
+        />
+      )}
+
+      <PlayerLayer onRead={(id) => onOpen(id)} />
+
+      {dragging && <div className="drop-hint">Drop EPUB, PDF or audio files to add them</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }
 
+const langName = (code: string) => LANGS.find((l) => l.code === code)?.name ?? code.toUpperCase();
+
+/** Small marks for what an entry holds: text, an audiobook, AI narration, translations, offline audio */
+function Formats({ book, a }: { book: BookRecord; a: BookAssets }) {
+  const offline = a.imported.length > 0 || a.narration.some((t) => savedChapters(t) > 0);
+  const marks: { icon: IconName; label: string }[] = [];
+  if (hasText(book)) marks.push({ icon: 'book', label: book.format === 'pdf' ? 'PDF' : 'E-book' });
+  if (a.imported.length) marks.push({ icon: 'headphones', label: 'Audiobook' });
+  if (a.narration.length) marks.push({ icon: 'sparkle', label: 'AI narration' });
+  if (a.translations.length) marks.push({ icon: 'translate', label: `Translated: ${a.translations.map(langName).join(', ')}` });
+  if (offline) marks.push({ icon: 'download', label: 'Audio saved for offline listening' });
+  return (
+    <span className="formats">
+      {marks.map((m) => (
+        <span key={m.icon} className={`fmt fmt-${m.icon}`} title={m.label} aria-label={m.label} role="img">
+          <Icon name={m.icon} size={14} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** One line of detail: "Audiobook · 5h 48m · 380 MB", "AI narration · 12 chapters saved · 142 MB" */
+function detailLine(book: BookRecord, a: BookAssets): string {
+  const bits: string[] = [];
+  const imp = a.imported[0];
+  if (imp) {
+    const what = hasText(book) ? 'With audiobook' : (imp.files?.[0]?.name.match(/\.(\w+)$/)?.[1]?.toUpperCase() ?? 'Audiobook');
+    bits.push(`${what} · ${fmtDuration(imp.duration ?? 0)}${imp.narrator ? ` · ${imp.narrator}` : ''} · ${fmtBytes(imp.size)}`);
+  }
+  for (const t of a.narration) {
+    const n = Object.keys(t.saved ?? {}).length;
+    bits.push(`AI narration · ${t.wholeBook ? 'whole book' : `${n} chapter${n === 1 ? '' : 's'}`} · ${fmtBytes(t.size)}`);
+  }
+  if (a.translations.length) bits.push(a.translations.map(langName).join(', '));
+  if (!bits.length && hasText(book)) bits.push(book.format === 'pdf' ? 'PDF' : 'EPUB');
+  return bits.join('  ·  ');
+}
+
 function BookItem({
   book,
+  assets,
   layout,
   lifted = false,
   selecting,
@@ -676,6 +865,7 @@ function BookItem({
   onMenu,
 }: {
   book: BookRecord;
+  assets: BookAssets;
   layout: 'grid' | 'list';
   /** Picked up and being dragged: its place on the shelf shows as a gap */
   lifted?: boolean;
@@ -731,6 +921,10 @@ function BookItem({
         <div className="row-info">
           <div className="card-title">{book.title}</div>
           <div className="card-author">{book.author}</div>
+          <div className="row-detail">
+            <Formats book={book} a={assets} />
+            <span>{detailLine(book, assets)}</span>
+          </div>
           {book.progress > 0 && book.status !== 'finished' && (
             <div className="bar">
               <div style={{ width: `${pct}%` }} />
@@ -747,6 +941,13 @@ function BookItem({
       <div className="cover-wrap">
         <Cover book={book} />
         {selecting && <span className="check">{selected ? '✓' : ''}</span>}
+        {(assets.imported.length > 0 || assets.narration.length > 0 || assets.translations.length > 0) && (
+          <span className="cover-badges">
+            {assets.imported.length > 0 && <Icon name="headphones" size={13} />}
+            {assets.narration.length > 0 && <Icon name="sparkle" size={13} />}
+            {assets.translations.length > 0 && <Icon name="translate" size={13} />}
+          </span>
+        )}
         {book.progress > 0 && book.status !== 'finished' && (
           <div className="cover-progress">
             <div style={{ width: `${pct}%` }} />
@@ -805,17 +1006,27 @@ function CollectionPicker({
   );
 }
 
-function EmptyState({ view, query, onAdd }: { view: View; query: string; onAdd: () => void }) {
+const FILTER_EMPTY: Record<Exclude<Filter, 'all'>, { h: string; p: string }> = {
+  books: { h: 'No books here', p: 'Add EPUB or PDF files to read them.' },
+  audio: { h: 'No audiobooks yet', p: 'Add audio files (MP3, M4B, M4A and more), or save AI narration from a book’s ⋯ menu.' },
+  offline: { h: 'Nothing saved for offline listening', p: 'Imported audiobooks and narration you download show up here.' },
+  translated: { h: 'No translated books', p: 'Translations you open in a book are saved and show up here.' },
+};
+
+function EmptyState({ view, query, filter, onAdd }: { view: View; query: string; filter: Filter; onAdd: () => void }) {
   const text = query
     ? { h: 'No matches', p: `Nothing in this view matches “${query}”.` }
-    : {
-        all: { h: 'Your shelf is empty', p: 'Add EPUB or PDF files to start your library. You can also drag them here.' },
+    : filter !== 'all'
+      ? FILTER_EMPTY[filter]
+      : {
+        all: { h: 'Your shelf is empty', p: 'Add EPUB, PDF or audiobook files to start your library. You can also drag them here.' },
         reading: { h: 'Nothing in progress', p: 'Books you open show up here, so you can pick up where you left off.' },
         want: { h: 'No books saved for later', p: 'Use a book’s ⋯ menu and choose Want to Read.' },
         finished: { h: 'No finished books yet', p: 'Books are marked finished when you reach the last page, or from the ⋯ menu.' },
         collection: { h: 'This collection is empty', p: 'Use a book’s ⋯ menu and choose Add to Collection, or add new books while you’re here.' },
         notes: { h: '', p: '' },
         settings: { h: '', p: '' },
+        storage: { h: '', p: '' },
       }[view.kind];
   return (
     <section className="empty">
@@ -826,9 +1037,9 @@ function EmptyState({ view, query, onAdd }: { view: View; query: string; onAdd: 
       </div>
       <h2>{text.h}</h2>
       <p>{text.p}</p>
-      {!query && (view.kind === 'all' || view.kind === 'collection') && (
+      {!query && filter === 'all' && (view.kind === 'all' || view.kind === 'collection') && (
         <button className="primary" style={{ marginTop: 18 }} onClick={onAdd}>
-          + Add Books
+          + Add Books or Audiobooks
         </button>
       )}
     </section>
