@@ -14,8 +14,9 @@ android {
         applicationId "com.scottf10.folio"
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the run number so each new APK installs as an update.
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-        versionName = "0.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        // Builds before the single CI workflow went up to 52: count on from 100 so every APK installs over the last.
+        versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger()
+        versionName = "0.1." + versionCode
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // Tablets and phones are ARM; leaving out x86 (emulators) roughly halves the on-device translator's size.
         ndk {

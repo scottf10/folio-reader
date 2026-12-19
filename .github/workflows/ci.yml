@@ -81,7 +81,7 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest folio.apk --prerelease --target "${{ github.sha }}" \
-            --title "Folio (latest build #${{ github.run_number }})" \
+            --title "Folio (latest build, run #${{ github.run_number }})" \
             --notes "Built from ${{ github.sha }}. Download folio.apk on your tablet to install or update."
 
   pages-build:
