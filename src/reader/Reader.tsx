@@ -815,7 +815,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   } | null>(null);
 
   /** Character offset under a point on the current page (only in chapter `only`, if given), or null. */
-  const caretAt = (x: number, y: number, only?: number): { spine: number; off: number } | null => {
+  const caretAt = (x: number, y: number, only?: number): { spine: number; off: number; root: HTMLElement } | null => {
     const found = screenRoots().filter((r) => only == null || r.spine === only);
     const roots = found.map((r) => r.root);
     if (!roots.length) return null;
@@ -834,7 +834,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
     }
     const hit = node && found.find((r) => r.root.contains(node));
     if (!node || !hit) return null;
-    return { spine: hit.spine, off: offsetOf(hit.root, node, off) };
+    return { spine: hit.spine, off: offsetOf(hit.root, node, off), root: hit.root };
   };
   const caretOffset = (x: number, y: number) => caretAt(x, y, gesture.current?.spine ?? sel?.spine)?.off ?? null;
 
@@ -1152,8 +1152,9 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose, 
   }, [tapPulse]);
   /** If (x, y) is on a word, read on from that word and show it. */
   const seekToTap = (x: number, y: number): boolean => {
+    // The page that was tapped: in a two-page spread each page holds its own copy of the chapter.
     const hit = caretAt(x, y);
-    const root = hit && rootFor(hit.spine);
+    const root = hit?.root;
     if (!hit || !root) return false;
     const idx = indexText(root);
     const text = fullText(idx);
