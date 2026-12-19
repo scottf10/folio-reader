@@ -129,6 +129,10 @@ export class Narrator {
   private segMax = 350;
   /** Stop here (reading just a selection) */
   private until: { spine: number; offset: number } | null = null;
+  /** Measured speaking pace, in characters a second at normal speed (for jumping by time) */
+  private cps = 15;
+  /** The online passage playing now, so a jump inside it can move the audio exactly */
+  private playing: { gen: number; seg: Seg; times: number[]; words: Synth['words'] } | null = null;
 
   constructor(private host: NarratorHost) {}
 
@@ -179,7 +183,8 @@ export class Narrator {
     if (!this.active || !this.paused) return;
     this.paused = false;
     this.emit();
-    if (this.engine === 'native') this.run(++this.gen);
+    // The device voice (or a jump made while paused) starts again from the current word.
+    if (this.engine === 'native' || this.playing?.gen !== this.gen) this.run(++this.gen);
     else this.audio?.play().catch(() => this.run(++this.gen));
   }
 
@@ -190,6 +195,74 @@ export class Narrator {
     this.loading = false;
     this.host.onWord(-1, -1, -1, -1, -1);
     this.emit();
+  }
+
+  /**
+   * Jump back or forward by about `seconds` of listening. Online voices move the audio itself
+   * when the jump stays inside the passage playing; otherwise it goes by the measured pace.
+   */
+  async jump(seconds: number) {
+    if (!this.active) return;
+    const rate = getPrefs().rate;
+    const a = this.audio;
+    const p = this.playing;
+    if (p && p.gen === this.gen && a && this.engine !== 'native' && isFinite(a.duration)) {
+      const t = a.currentTime + seconds * a.playbackRate;
+      if (t >= 0 && t < a.duration - 0.3) {
+        a.currentTime = t;
+        return;
+      }
+    }
+    let spine = this.spine;
+    let offset = this.offset + Math.round(seconds * this.cps * rate);
+    while (offset < 0 && spine > 0) {
+      const prev = await this.text(spine - 1);
+      if (prev == null) break;
+      spine--;
+      offset += prev.length;
+    }
+    offset = Math.max(0, offset);
+    for (;;) {
+      const t = await this.text(spine);
+      if (t == null || offset < t.length) break;
+      offset -= t.length;
+      spine++;
+    }
+    if (this.until && (spine !== this.until.spine || offset >= this.until.offset)) this.until = null;
+    this.restart(spine, offset);
+  }
+
+  /** Carry on reading from a chapter offset (a word the reader tapped). */
+  seekTo(spine: number, offset: number) {
+    if (!this.active) return;
+    this.until = null;
+    this.paused = false;
+    this.restart(spine, offset);
+  }
+
+  private restart(spine: number, offset: number) {
+    this.halt();
+    this.spine = spine;
+    this.offset = offset;
+    if (this.paused) {
+      // Stay paused, but show where reading will pick up.
+      this.showAt(spine, offset);
+      return;
+    }
+    this.emit();
+    this.run(++this.gen);
+  }
+
+  private async showAt(spine: number, offset: number) {
+    const t = await this.text(spine);
+    const seg = (await this.segs(spine)).find((x) => x.end > offset);
+    if (t == null || !seg) return;
+    let a = offset;
+    while (a > seg.start && /[\p{L}\p{N}'’-]/u.test(t[a - 1])) a--;
+    let b = a;
+    while (b < seg.end && /[\p{L}\p{N}'’-]/u.test(t[b])) b++;
+    this.offset = a;
+    this.say(seg, a, Math.max(b, a + 1));
   }
 
   /** Jump a passage back or forward. */
@@ -343,6 +416,7 @@ export class Narrator {
     const speechLang = this.lang ? SPEECH_LANG[this.lang] : this.rawLang;
     const voice = this.lang ? voiceFor(this.lang, 'native') : '';
     const text = seg.text.slice(from - seg.start);
+    let first: { t: number; at: number } | null = null;
     return new Promise((resolve, reject) => {
       this.speaking = deviceSpeak(
         text,
@@ -353,6 +427,9 @@ export class Narrator {
           if (gen !== this.gen) return;
           this.offset = from + s;
           this.say(seg, from + s, from + e);
+          const now = performance.now();
+          if (!first) first = { t: now, at: s };
+          else if (now - first.t > 4000) this.cps = (s - first.at) / ((now - first.t) / 1000) / getPrefs().rate;
         },
         () => resolve(gen === this.gen),
         reject,
@@ -398,6 +475,8 @@ export class Narrator {
       });
       if (gen !== this.gen) return false;
       const times = resolveTimes(s, isFinite(audio.duration) ? audio.duration : 0);
+      if (isFinite(audio.duration) && audio.duration > 3) this.cps = seg.text.length / audio.duration;
+      this.playing = { gen, seg, times, words: s.words };
       // Starting mid-passage (after a fallback, a pause or a speed change): from the current word.
       const first = s.words.findIndex((w) => seg.start + w.start >= from);
       if (first > 0) audio.currentTime = times[first];
@@ -409,6 +488,8 @@ export class Narrator {
           if (gen !== this.gen) return resolve(false);
           const t = audio.currentTime;
           let i = last;
+          // Jumped back: find the word again from the start.
+          if (i >= 0 && times[i] > t + 0.03) i = -1;
           while (i + 1 < times.length && times[i + 1] <= t + 0.03) i++;
           if (i !== last && i >= 0) {
             last = i;

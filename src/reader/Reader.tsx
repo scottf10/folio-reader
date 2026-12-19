@@ -72,6 +72,42 @@ const spreadStart = (s: number) => (s <= 0 ? 0 : s % 2 ? s : s - 1);
 const spreadNext = (s: number) => (s === 0 ? 1 : s + 2);
 const spreadPrev = (s: number) => (s <= 1 ? 0 : s - 2);
 const TAP_ZONE = 0.3;
+
+/** One smooth bar per line of text (a line's rectangles can come back in several pieces). */
+function mergeLines(parts: Rect[]): Rect[] {
+  const lines: Rect[] = [];
+  for (const r of [...parts].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const l = lines.find((x) => Math.abs(x.y + x.h / 2 - (r.y + r.h / 2)) < Math.min(x.h, r.h) / 2 && r.x <= x.x + x.w + 40 && r.x + r.w >= x.x - 40);
+    if (!l) lines.push({ ...r });
+    else {
+      const right = Math.max(l.x + l.w, r.x + r.w);
+      const bottom = Math.max(l.y + l.h, r.y + r.h);
+      l.x = Math.min(l.x, r.x);
+      l.y = Math.min(l.y, r.y);
+      l.w = right - l.x;
+      l.h = bottom - l.y;
+    }
+  }
+  return lines;
+}
+
+/** The sentence around a character offset, as [start, end) without trailing spaces. */
+function sentenceAround(text: string, off: number): [number, number] {
+  const re = /[.!?…]+["'”’)\]]*\s+|\n+/g;
+  let a = 0;
+  let b = text.length;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const end = m.index + m[0].length;
+    if (end <= off) a = end;
+    else {
+      b = end;
+      break;
+    }
+  }
+  while (b > a && /\s/.test(text[b - 1])) b--;
+  return [a, b];
+}
 /** How far a finger must move sideways before a touch counts as a drag, not a tap (CSS px) */
 const DRAG_SLOP = 24;
 /** A drag shorter and quicker than this turns the page like a tap */
@@ -1010,6 +1046,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       return;
     }
     if (g.blocked) return;
+    // Reading aloud: a tap on a word carries on reading from there.
+    if (tts && !fixed && seekToTap(e.clientX, e.clientY)) return;
     // Tap on a highlight: edit it.
     const mark = (g.target as HTMLElement | null)?.closest?.('mark.hl[data-id]') as HTMLElement | null;
     const tapped = mark && annotations.find((a) => a.id === mark.dataset.id);
@@ -1076,6 +1114,40 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     narrator.current!.start(s.spine, s.start, readingLang, book.language || 'en-US', s.end);
   };
   const stopReading = () => narrator.current?.stop();
+  /** Feedback for a tap that moved Read Aloud: the sentence pops, and a ripple where the finger was */
+  const [tapPulse, setTapPulse] = useState<{ key: number; lines: Rect[]; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!tapPulse) return;
+    const t = setTimeout(() => setTapPulse(null), 1100);
+    return () => clearTimeout(t);
+  }, [tapPulse]);
+  /** If (x, y) is on a word, read on from that word and show it. */
+  const seekToTap = (x: number, y: number): boolean => {
+    const hit = caretAt(x, y);
+    const root = hit && rootFor(hit.spine);
+    if (!hit || !root) return false;
+    const idx = indexText(root);
+    const text = fullText(idx);
+    const [a, b] = wordAt(text, hit.off);
+    if (b <= a || !text.slice(a, b).trim()) return false;
+    // Only a tap on the word itself, not in the blank space beside a line.
+    const r = rangeFor(idx, a, b);
+    const onWord = r && Array.from(r.getClientRects()).some((c) => x >= c.left - 6 && x <= c.right + 6 && y >= c.top - 6 && y <= c.bottom + 6);
+    if (!onWord) return false;
+    narrator.current!.seekTo(hit.spine, a);
+    const [sa, sb] = sentenceAround(text, a);
+    const win = root.parentElement!.getBoundingClientRect();
+    const parts: Rect[] = [];
+    const sr = rangeFor(idx, sa, Math.max(sb, b));
+    for (const c of sr ? Array.from(sr.getClientRects()) : []) {
+      if (c.width < 0.5 || c.right <= win.left + 1 || c.left >= win.right - 1) continue;
+      parts.push({ x: Math.max(c.left, win.left), y: c.top, w: Math.min(c.right, win.right) - Math.max(c.left, win.left), h: c.height });
+    }
+    setTapPulse({ key: Date.now(), lines: mergeLines(parts), x, y });
+    navigator.vibrate?.(8);
+    trail('Read Aloud: tapped a word to read from there');
+    return true;
+  };
   const RATES = [0.75, 1, 1.25, 1.5, 2];
   const cycleRate = () => {
     const r = RATES[(RATES.indexOf(ttsRate) + 1) % RATES.length] ?? 1;
@@ -1167,20 +1239,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       collect(ttsWord.start, ttsWord.end, word);
       collect(ttsWord.sStart, ttsWord.sEnd, parts);
     }
-    // One smooth bar per line of the sentence (a line can come back in several pieces).
-    const lines: Rect[] = [];
-    for (const r of parts.sort((a, b) => a.y - b.y || a.x - b.x)) {
-      const l = lines.find((x) => Math.abs(x.y + x.h / 2 - (r.y + r.h / 2)) < Math.min(x.h, r.h) / 2 && r.x <= x.x + x.w + 40 && r.x + r.w >= x.x - 40);
-      if (!l) lines.push({ ...r });
-      else {
-        const right = Math.max(l.x + l.w, r.x + r.w);
-        const bottom = Math.max(l.y + l.h, r.y + r.h);
-        l.x = Math.min(l.x, r.x);
-        l.y = Math.min(l.y, r.y);
-        l.w = right - l.x;
-        l.h = bottom - l.y;
-      }
-    }
+    const lines = mergeLines(parts);
     setTtsRects((prev) => ({ lines, word, jump: !prev.word[0] || !word[0] || Math.abs(prev.word[0].y - word[0].y) > 2 }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ttsWord, page, loc.spine, layout, turn, cur, colourText]);
@@ -1409,6 +1468,23 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
         )}
       </div>
 
+      {tapPulse && (
+        <div key={tapPulse.key} className="tts-pulse-layer" aria-hidden="true">
+          {tapPulse.lines.length > 0 && (
+            <div
+              className="tts-pulse-group"
+              style={{
+                transformOrigin: `${(Math.min(...tapPulse.lines.map((r) => r.x)) + Math.max(...tapPulse.lines.map((r) => r.x + r.w))) / 2}px ${(Math.min(...tapPulse.lines.map((r) => r.y)) + Math.max(...tapPulse.lines.map((r) => r.y + r.h))) / 2}px`,
+              }}
+            >
+              {tapPulse.lines.map((r, i) => (
+                <div key={i} className="tts-pulse" style={{ left: r.x - 4, top: r.y - 5, width: r.w + 8, height: r.h + 10 }} />
+              ))}
+            </div>
+          )}
+          <div className="tts-ripple" style={{ left: tapPulse.x, top: tapPulse.y }} />
+        </div>
+      )}
       {sel && selDone && selRects.length > 0 && (
         <SelectionMenu
           rects={selRects}
@@ -1511,8 +1587,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
 
       {tts && (
         <div className={`tts-player ${chrome ? 'raised' : ''}`} role="region" aria-label="Read aloud">
-          <button className="tts-btn" onClick={() => narrator.current!.skip(-1)} aria-label="Previous sentence">
-            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M4 3v12M15 3 7 9l8 6z" /></svg>
+          <button className="tts-btn skip15" onClick={() => narrator.current!.jump(-15)} aria-label="Back 15 seconds">
+            <SkipIcon dir={-1} />
           </button>
           <button
             className="tts-btn play"
@@ -1527,8 +1603,8 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M5 3h3v12H5zM10 3h3v12h-3z" /></svg>
             )}
           </button>
-          <button className="tts-btn" onClick={() => narrator.current!.skip(1)} aria-label="Next sentence">
-            <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M14 3v12M3 3l8 6-8 6z" /></svg>
+          <button className="tts-btn skip15" onClick={() => narrator.current!.jump(15)} aria-label="Forward 15 seconds">
+            <SkipIcon dir={1} />
           </button>
           <button className="tts-rate" onClick={cycleRate} aria-label={`Speed ${ttsRate}×`}>
             {ttsRate}×
@@ -1634,6 +1710,21 @@ function HeadphonesIcon() {
       <path d="M3 13v-2.5a7 7 0 0 1 14 0V13" strokeLinecap="round" />
       <rect x="2.5" y="11.5" width="4" height="6" rx="1.6" />
       <rect x="13.5" y="11.5" width="4" height="6" rx="1.6" />
+    </svg>
+  );
+}
+
+/** The 15-second jump: a circling arrow with "15" inside (back turns left, forward turns right). */
+function SkipIcon({ dir }: { dir: 1 | -1 }) {
+  return (
+    <svg width="26" height="26" viewBox="0 0 22 22" aria-hidden="true" className="skip-icon">
+      <g transform={dir > 0 ? 'translate(22 0) scale(-1 1)' : undefined}>
+        <path d="M11 4.2A7.6 7.6 0 1 1 4.4 8" fill="none" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M7.6 4.2 11.4 1.9v4.6z" stroke="none" />
+      </g>
+      <text x="11" y="15" textAnchor="middle" fontSize="7.4" fontWeight="700" stroke="none" fontFamily="system-ui, Roboto, sans-serif">
+        15
+      </text>
     </svg>
   );
 }

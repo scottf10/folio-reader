@@ -840,6 +840,8 @@
   background: none; color: inherit; font: inherit; font-size: 15px; cursor: pointer;
 }
 .tts-btn svg { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.tts-btn.skip15 svg { stroke-width: 0; }
+.tts-btn.skip15 svg path[fill="none"] { fill: none; stroke-width: 1.7; }
 .tts-btn.play { background: var(--accent, #2e7d32); color: #fff; width: 42px; height: 42px; }
 .tts-rate { border-radius: 999px; padding: 0 8px; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
 .tts-btn:active, .tts-rate:active { background: rgba(127,127,127,.18); }
@@ -852,3 +854,23 @@
 .sel-menu.stacked { flex-wrap: wrap; justify-content: center; row-gap: 2px; max-width: calc(100vw - 20px); }
 .sel-menu.stacked .sep { display: none; }
 .sel-menu.stacked .act { padding: 9px 11px; }
+
+/* A tap on a word while reading aloud: the sentence pops up and fades, and a ripple marks the tap. */
+.tts-pulse-layer { position: fixed; inset: 0; z-index: 6; pointer-events: none; }
+.tts-pulse-group { position: absolute; inset: 0; opacity: 0; animation: tts-pulse 1.05s cubic-bezier(.2, .7, .3, 1) forwards; }
+/* Solid bands in a see-through group, so where two lines' bands meet there's no darker seam */
+.tts-pulse { position: absolute; border-radius: 8px; background: var(--accent, #2e7d32); }
+@keyframes tts-pulse {
+  0% { opacity: 0; transform: scale(.97); }
+  18% { opacity: .24; transform: scale(1.045); }
+  45% { opacity: .24; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+.tts-ripple {
+  position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+  background: var(--accent, #2e7d32); opacity: 0;
+  animation: tts-ripple .6s ease-out forwards;
+}
+@keyframes tts-ripple { from { opacity: .28; transform: scale(.25); } to { opacity: 0; transform: scale(1.4); } }
+@media (prefers-reduced-motion: reduce) { .tts-pulse-group { animation: tts-pulse-fade 1s ease forwards; } .tts-ripple { display: none; } }
+@keyframes tts-pulse-fade { 0%, 50% { opacity: .24; } 100% { opacity: 0; } }
