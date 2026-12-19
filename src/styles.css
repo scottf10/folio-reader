@@ -416,16 +416,21 @@ button:disabled { cursor: default; opacity: .45; }
 /* ---------- Bookshelf: arranging books by drag and drop ---------- */
 .library img { -webkit-user-drag: none; }
 .shelf .book-item { touch-action: pan-y; }
-.book-item.lifted { opacity: .25; }
+.book-item.lifted { opacity: 0; }
 .book-item.lifted .cover { transform: none; }
-.shelf-ghost {
-  position: fixed; z-index: 60; pointer-events: none;
-  transform: scale(1.06) rotate(-1.5deg); transform-origin: center;
-  filter: drop-shadow(0 14px 24px rgba(0,0,0,.28));
-}
-.shelf-ghost.as-list { background: var(--card); border-radius: var(--radius); transform: scale(1.02); }
+.shelf-ghost { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; will-change: transform; }
+/* Picked up: it grows a little and casts a deeper shadow; dropped: it shrinks back into its place */
+.shelf-ghost-lift { transform-origin: center; animation: shelf-lift .16s cubic-bezier(.2,.8,.2,1) both; }
+.shelf-ghost.as-grid .shelf-ghost-lift { transform: scale(1.1); }
+.shelf-ghost.as-grid .cover { box-shadow: 0 16px 32px rgba(0,0,0,.3), 0 4px 10px rgba(0,0,0,.18); }
+.shelf-ghost.as-list .shelf-ghost-lift { transform: scale(1.02); background: var(--card); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0,0,0,.22); }
+.shelf-ghost.drop .shelf-ghost-lift { transform: scale(1); transition: transform .22s cubic-bezier(.2,.8,.2,1); animation: none; }
+.shelf-ghost.drop .cover { box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: box-shadow .22s; }
+@keyframes shelf-lift { from { transform: scale(1); } }
 .shelf-ghost .book-item.as-list { border-bottom: 0; }
 .shelf-ghost .more { visibility: hidden; }
+/* Like an app picked up on a home screen: just the cover, its label left behind */
+.shelf-ghost.as-grid .card-meta, .shelf-ghost.as-grid .card-title, .shelf-ghost.as-grid .card-author { visibility: hidden; }
 
 /* ---------- Ask AI key ---------- */
 .ai-setup ol { margin: 0 0 12px; padding-left: 22px; line-height: 1.6; }

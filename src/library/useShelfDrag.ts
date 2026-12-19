@@ -8,13 +8,21 @@ const TOUCH_SLOP = 10;
 const MOUSE_SLOP = 6;
 /** Distance from the top or bottom of the window where a dragged book scrolls the page (px) */
 const EDGE = 90;
+/**
+ * The books make way only once the finger is this far inside another book's place (fraction of
+ * its width and height): side by side books touch, so the margin across is the larger one.
+ */
+const INSET_X = 0.2;
+const INSET_Y = 0.1;
+/** How long the books take to slide to their new places, and the book to settle when dropped (ms) */
+const SLIDE_MS = 220;
+const SETTLE_MS = 220;
 
 export interface Ghost {
   id: string;
-  /** Top-left corner of the floating book, in window coordinates */
-  x: number;
-  y: number;
   width: number;
+  /** Lifted and following the finger, or settling into its place */
+  phase: 'drag' | 'drop';
 }
 
 interface Press {
@@ -28,18 +36,22 @@ interface Press {
   /** Finger position inside the book when it was picked up */
   dx: number;
   dy: number;
-  width: number;
   lifted: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
- * Drag-and-drop for the books in `section`: press and hold (or drag with a mouse) to pick a book
- * up, move it, and let go to drop it. While dragging, `order` holds the ids in their new order;
- * `onDrop` receives the final order and the book that moved.
+ * Drag-and-drop for the books in `section`, like arranging apps on a phone's home screen: press
+ * and hold (or drag with a mouse) to pick a book up; it follows the finger, the others slide
+ * aside to make room, and when let go it settles into its place. While dragging, `order` holds
+ * the ids in their new order; `onDrop` receives the final order and the book that moved.
+ *
+ * The floating book is moved directly (ghostRef), not by re-rendering the library on every
+ * move, so it keeps up with the finger.
  */
 export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: string[], moved: string) => void) {
   const sectionRef = useRef<HTMLElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
   const press = useRef<Press | null>(null);
   const [order, setOrder] = useState<string[] | null>(null);
   const orderRef = useRef<string[] | null>(null);
@@ -48,28 +60,39 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
   /** Set after a drop, so the click that follows doesn't open the book */
   const swallowClick = useRef(false);
   const scrollLoop = useRef(0);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const idsRef = useRef(ids);
   idsRef.current = ids;
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
 
-  /**
-   * The book whose place on the shelf is under a point. Uses where each book sits in the layout,
-   * not where it's drawn: a book sliding to its new place mustn't count as being under the finger.
-   */
+  const items = () => Array.from(sectionRef.current?.querySelectorAll<HTMLElement>('.book-item[data-id]') ?? []);
+  const itemEl = (id: string) => sectionRef.current?.querySelector<HTMLElement>(`.book-item[data-id="${CSS.escape(id)}"]`) ?? null;
+  /** Where a book sits in the layout (window coordinates), ignoring any slide in progress */
+  const slotRect = (el: HTMLElement) => {
+    const parent = el.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    return { left: parent.left + el.offsetLeft, top: parent.top + el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
+  };
+
+  /** The book whose place is under a point, well inside it (so a finger near an edge doesn't flip two books back and forth) */
   const slotAt = (x: number, y: number): string | null => {
-    const sec = sectionRef.current;
-    if (!sec) return null;
-    for (const el of sec.querySelectorAll<HTMLElement>('.book-item[data-id]')) {
-      const parent = el.offsetParent?.getBoundingClientRect() ?? { left: 0, top: 0 };
-      const left = parent.left + el.offsetLeft;
-      const top = parent.top + el.offsetTop;
-      if (x >= left && x < left + el.offsetWidth && y >= top && y < top + el.offsetHeight) return el.dataset.id!;
+    for (const el of items()) {
+      const r = slotRect(el);
+      const ix = r.width * INSET_X;
+      const iy = r.height * INSET_Y;
+      if (x >= r.left + ix && x < r.left + r.width - ix && y >= r.top + iy && y < r.top + r.height - iy) return el.dataset.id!;
     }
     return null;
   };
 
+  const placeGhost = (x: number, y: number) => {
+    const g = ghostRef.current;
+    if (g) g.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  };
+
+  /** Where each book is drawn just before the books move (for sliding them from there) */
+  const first = useRef(new Map<string, { x: number; y: number }>());
   /** Move the dragged book to the place of the book under the pointer. */
   const reorderAt = (x: number, y: number) => {
     const p = press.current;
@@ -83,28 +106,57 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
     const next = [...cur];
     next.splice(from, 1);
     next.splice(to, 0, p.id);
+    first.current = new Map(
+      items().map((el) => {
+        const r = el.getBoundingClientRect();
+        return [el.dataset.id!, { x: r.left, y: r.top }];
+      }),
+    );
     orderRef.current = next;
     setOrder(next);
   };
 
+  // Slide the books from where they were drawn to their new places. Measured from where each
+  // one actually was on screen, so a book still sliding carries on smoothly instead of jumping.
+  useLayoutEffect(() => {
+    const was = first.current;
+    if (!order || !was.size) return;
+    first.current = new Map();
+    for (const el of items()) {
+      const before = was.get(el.dataset.id!);
+      if (!before || el.classList.contains('lifted')) continue;
+      el.style.transition = 'none';
+      el.style.transform = '';
+      const now = el.getBoundingClientRect();
+      const dx = before.x - now.left;
+      const dy = before.y - now.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      el.style.transform = `translate(${dx}px, ${dy}px)`;
+      void el.offsetWidth; // start from there
+      el.style.transition = `transform ${SLIDE_MS}ms cubic-bezier(.2,.8,.2,1)`;
+      el.style.transform = '';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order]);
+
   const lift = () => {
     const p = press.current;
     if (!p || p.lifted) return;
-    const el = sectionRef.current?.querySelector<HTMLElement>(`.book-item[data-id="${CSS.escape(p.id)}"]`);
+    const el = itemEl(p.id);
     if (!el) return;
     const r = el.getBoundingClientRect();
     p.lifted = true;
     p.dx = p.x0 - r.left;
     p.dy = p.y0 - r.top;
-    p.width = r.width;
     try {
       sectionRef.current!.setPointerCapture(p.pointerId);
     } catch {
       /* the pointer is already gone */
     }
     navigator.vibrate?.(12);
+    clearTimeout(settleTimer.current);
     setOrder([...idsRef.current]);
-    setGhost({ id: p.id, x: p.x - p.dx, y: p.y - p.dy, width: r.width });
+    setGhost({ id: p.id, width: r.width, phase: 'drag' });
     // Near the top or bottom of the window, keep scrolling while the book is held there.
     // Each frame, also make room for the book at the spot under the finger.
     const tick = () => {
@@ -118,6 +170,11 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
     };
     scrollLoop.current = requestAnimationFrame(tick);
   };
+  // Put the floating book under the finger as soon as it's on screen.
+  useLayoutEffect(() => {
+    const p = press.current;
+    if (ghost?.phase === 'drag' && p?.lifted) placeGhost(p.x - p.dx, p.y - p.dy);
+  }, [ghost]);
 
   const end = (commit: boolean) => {
     const p = press.current;
@@ -128,9 +185,9 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
     if (!p.lifted) return;
     swallowClick.current = true;
     setTimeout(() => (swallowClick.current = false), 400);
-    const final = orderRef.current;
-    setGhost(null);
-    if (commit && final && final.join() !== idsRef.current.join()) {
+    const final = commit ? orderRef.current : null;
+    if (!final) setOrder(null);
+    else if (final.join() !== idsRef.current.join()) {
       // Keep showing the new order until the saved one comes back from the library.
       settling.current = final.join();
       setTimeout(() => {
@@ -141,6 +198,17 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
       }, 1500);
       onDropRef.current(final, p.id);
     } else setOrder(null);
+    // Let the book settle into its place, then show it there.
+    const g = ghostRef.current;
+    const home = itemEl(p.id);
+    if (!g || !home) return setGhost(null);
+    requestAnimationFrame(() => {
+      const r = itemEl(p.id)?.getBoundingClientRect() ?? home.getBoundingClientRect();
+      g.style.transition = `transform ${SETTLE_MS}ms cubic-bezier(.2,.8,.2,1)`;
+      placeGhost(r.left, r.top);
+      setGhost((x) => x && { ...x, phase: 'drop' });
+      settleTimer.current = setTimeout(() => setGhost(null), SETTLE_MS + 30);
+    });
   };
   /** Order just dropped, shown until the library catches up */
   const settling = useRef<string | null>(null);
@@ -166,29 +234,13 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
     if (!enabled) end(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
-  useEffect(() => () => end(false), []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Slide the other books into their new places instead of letting them jump.
-  const lastRects = useRef(new Map<string, { x: number; y: number }>());
-  useLayoutEffect(() => {
-    const sec = sectionRef.current;
-    if (!sec) return;
-    const next = new Map<string, { x: number; y: number }>();
-    sec.querySelectorAll<HTMLElement>('.book-item[data-id]').forEach((el) => {
-      const r = el.getBoundingClientRect();
-      const now = { x: r.left + scrollX, y: r.top + scrollY };
-      next.set(el.dataset.id!, now);
-      const before = lastRects.current.get(el.dataset.id!);
-      if (!order || !before || (before.x === now.x && before.y === now.y)) return;
-      el.style.transition = 'none';
-      el.style.transform = `translate(${before.x - now.x}px, ${before.y - now.y}px)`;
-      requestAnimationFrame(() => {
-        el.style.transition = 'transform .2s ease';
-        el.style.transform = '';
-      });
-    });
-    lastRects.current = next;
-  });
+  useEffect(
+    () => () => {
+      end(false);
+      clearTimeout(settleTimer.current);
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const handlers = enabled
     ? {
@@ -208,7 +260,6 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
             y: e.clientY,
             dx: 0,
             dy: 0,
-            width: 0,
             lifted: false,
             timer: touch ? setTimeout(lift, HOLD_MS) : undefined,
           };
@@ -224,7 +275,7 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
             else if (!p.touch && moved > MOUSE_SLOP) lift();
             return;
           }
-          setGhost((g) => g && { ...g, x: p.x - p.dx, y: p.y - p.dy });
+          placeGhost(p.x - p.dx, p.y - p.dy);
           reorderAt(p.x, p.y);
         },
         onPointerUp: (e: React.PointerEvent) => {
@@ -251,5 +302,5 @@ export function useShelfDrag(enabled: boolean, ids: string[], onDrop: (order: st
       }
     : {};
 
-  return { sectionRef, order, ghost, handlers };
+  return { sectionRef, ghostRef, order, ghost, handlers };
 }

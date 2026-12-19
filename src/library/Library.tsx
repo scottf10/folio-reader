@@ -557,12 +557,10 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt, 
             </section>
           )}
           {ghostBook && shelf.ghost && (
-            <div
-              className={`shelf-ghost as-${layout}`}
-              style={{ left: shelf.ghost.x, top: shelf.ghost.y, width: shelf.ghost.width }}
-              aria-hidden="true"
-            >
-              <BookItem book={ghostBook} assets={assetsOf(assets, ghostBook.id)} layout={layout} selecting={false} selected={false} onTap={() => {}} onMenu={() => {}} />
+            <div ref={shelf.ghostRef} className={`shelf-ghost as-${layout} ${shelf.ghost.phase}`} style={{ width: shelf.ghost.width }} aria-hidden="true">
+              <div className="shelf-ghost-lift">
+                <BookItem book={ghostBook} assets={assetsOf(assets, ghostBook.id)} layout={layout} selecting={false} selected={false} onTap={() => {}} onMenu={() => {}} />
+              </div>
             </div>
           )}
         </main>
