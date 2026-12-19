@@ -1,5 +1,6 @@
 import type { Lang } from '../translate/translator';
 import { detectLang } from '../translate/detect';
+import { alignSynth } from './align';
 import { pcmToWav, resolveTimes, type Synth } from './audio';
 import { isNative } from '../native';
 import { audioId, getAudio, hasAudio, noteVoice, putAudio, type AudioOrigin } from './cache';
@@ -513,6 +514,8 @@ export class Narrator {
         voice,
       });
       this.inflight.set(k, p);
+      // Line the words up with the audio while it waits to be played.
+      p.then((s) => alignSynth(s, seg.text)).catch(() => undefined);
       p.catch(() => undefined).finally(() => setTimeout(() => this.inflight.delete(k), 60_000));
     }
     return this.inflight.get(k)!;
@@ -548,12 +551,19 @@ export class Narrator {
         audio.onerror = () => rej(new Error('The audio couldn’t be played'));
       });
       if (gen !== this.gen) return false;
-      const times = resolveTimes(s, isFinite(audio.duration) ? audio.duration : 0);
+      // Word times: lined up with the audio itself (see align.ts), else estimated. The lining up
+      // is usually done already (it starts when the clip arrives); if not, don't hold the voice
+      // up for it: start with the estimate and switch when it's ready.
+      const alignment = alignSynth(s, seg.text);
+      const ready = await Promise.race([alignment, new Promise<null>((r) => setTimeout(() => r(null), 400))]);
+      if (gen !== this.gen) return false;
+      const playing = { gen, seg, times: ready ?? resolveTimes(s, isFinite(audio.duration) ? audio.duration : 0), words: s.words };
+      if (!ready) alignment.then((t) => t && (playing.times = t));
       if (isFinite(audio.duration) && audio.duration > 3) this.cps = seg.text.length / audio.duration;
-      this.playing = { gen, seg, times, words: s.words };
+      this.playing = playing;
       // Starting mid-passage (after a fallback, a pause or a speed change): from the current word.
       const first = s.words.findIndex((w) => seg.start + w.start >= from);
-      if (first > 0) audio.currentTime = times[first];
+      if (first > 0) audio.currentTime = playing.times[first];
       this.setLoading(false);
       if (!this.paused) await audio.play();
       let last = -1;
@@ -561,10 +571,11 @@ export class Narrator {
         const tick = () => {
           if (gen !== this.gen) return resolve(false);
           const t = audio.currentTime;
+          const times = playing.times;
           let i = last;
           // Jumped back: find the word again from the start.
-          if (i >= 0 && times[i] > t + 0.03) i = -1;
-          while (i + 1 < times.length && times[i + 1] <= t + 0.03) i++;
+          if (i >= 0 && times[i] > t + 0.05) i = -1;
+          while (i + 1 < times.length && times[i + 1] <= t + 0.05) i++;
           if (i !== last && i >= 0) {
             last = i;
             const w = s.words[i];
