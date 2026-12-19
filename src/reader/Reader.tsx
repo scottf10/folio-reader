@@ -29,6 +29,7 @@ import { SettingsPanel } from './SettingsPanel';
 import { TocPanel } from './TocPanel';
 import { Narrator, type NarratorState } from '../tts/narrator';
 import { engineInfo, getPrefs, setPrefs } from '../tts/prefs';
+import { logEvent, trail } from '../diag/log';
 
 interface Pos {
   spine: number;
@@ -88,6 +89,10 @@ interface ReaderProps {
 
 export default function Reader({ book, bookId, initialLoc, onProgress, onClose }: ReaderProps) {
   const [settings, updateSettings] = useReaderSettings();
+  useEffect(() => {
+    trail(`opened “${book.title}” (${book.spine.length} chapters${book.fixedLayout ? ', PDF' : ''})`);
+    return () => trail('closed the book');
+  }, [book]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -169,7 +174,15 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
                   })
                 : html,
             )
-            .then((html) => measureChapter(html, layout, settings))
+            .then((html) => {
+              const t0 = performance.now();
+              return measureChapter(html, layout, settings).then((cl) => {
+                const ms = performance.now() - t0;
+                trail(`laid out chapter ${i + 1}: ${cl.pages} pages, ${(html.length / 1024).toFixed(0)} KB, ${ms.toFixed(0)} ms`);
+                if (ms > 3000) logEvent('warning', `Chapter ${i + 1} took ${(ms / 1000).toFixed(1)} s to lay out (${cl.pages} pages, ${(html.length / 1024).toFixed(0)} KB).`);
+                return cl;
+              });
+            })
             .then((cl) => {
               if (cache.current.key === key) {
                 cache.current.map.set(i, cl);
@@ -286,6 +299,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
     if (!toast) return;
+    if (/couldn|can.t|failed|error|stopped|not supported|didn.t/i.test(toast)) logEvent('warning', `Reader: ${toast}`);
     const t = setTimeout(() => setToast(null), toast.startsWith('Tip') ? 6000 : 2600);
     return () => clearTimeout(t);
   }, [toast]);
@@ -641,21 +655,41 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
     }
   }, [turn, applyP]);
 
+  const animation = useRef(0);
   const animate = (from: Pt, to: Pt, ms: number, lift: number, done: () => void) => {
     busy.current = true;
+    const id = ++animation.current;
+    const began = performance.now();
+    let ended = false;
+    const end = (why?: string) => {
+      if (ended || id !== animation.current) return;
+      ended = true;
+      clearTimeout(watchdog);
+      busy.current = false;
+      const took = performance.now() - began;
+      if (why) logEvent('freeze', `A page turn ${why}; Folio finished it so the page wouldn’t stay stuck.`);
+      else if (took > ms + 1500) logEvent('warning', `A page turn took ${(took / 1000).toFixed(1)} s (should take ${(ms / 1000).toFixed(1)} s).`);
+      trail(`turned page (${took.toFixed(0)} ms)`);
+      done();
+    };
+    // Never let a turn hold the screen: if the animation stops being drawn (or throws),
+    // finish the turn anyway, so taps and the menu keep working.
+    const watchdog = setTimeout(() => end('stalled (the screen stopped drawing it)'), ms + 2500);
     // The clock starts at the first frame drawn, so a slow first frame (the browser showing
     // the turning page) delays the animation instead of making it jump ahead.
     let start = -1;
     const ease = lift ? easeInOut : easeOut;
     const step = (now: number) => {
-      if (start < 0) start = now;
-      const t = Math.min(1, (now - start) / ms);
-      const e = ease(t);
-      applyP({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e - Math.sin(Math.PI * e) * lift });
-      if (t < 1) requestAnimationFrame(step);
-      else {
-        busy.current = false;
-        done();
+      if (ended) return;
+      try {
+        if (start < 0) start = now;
+        const t = Math.min(1, (now - start) / ms);
+        const e = ease(t);
+        applyP({ x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e - Math.sin(Math.PI * e) * lift });
+        if (t < 1) requestAnimationFrame(step);
+        else end();
+      } catch (err) {
+        end(`failed (${err instanceof Error ? err.message : String(err)})`);
       }
     };
     requestAnimationFrame(step);
@@ -670,6 +704,7 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
   /** Begin a turn; calls `then` once the turning page is on screen. */
   const beginTurn = (dir: 'fwd' | 'back', cornerY: number, then?: () => void): boolean => {
     if (!layout || busy.current || turnRef.current) return false;
+    trail(`turn ${dir === 'fwd' ? 'forward' : 'back'} from ch ${curPos.spine + 1} p ${curPos.page + 1}`);
     const target = dir === 'fwd' ? nextPos : prevPos;
     if (!target) return false;
     const corner = { x: layout.width, y: cornerY };
@@ -797,7 +832,18 @@ export default function Reader({ book, bookId, initialLoc, onProgress, onClose }
       if (dir) {
         const q = queuedTurn.current;
         queuedTurn.current = { dir, n: q && q.dir === dir ? Math.min(3, q.n + 1) : 1 };
+      } else {
+        // A tap in the middle always brings up the menu, even mid-turn.
+        queuedTurn.current = null;
+        setChrome(true);
       }
+      return;
+    }
+    if (turnRef.current && !busy.current && e.isPrimary) {
+      // A page left half-turned with nothing moving it (its finger was lost): put it away.
+      logEvent('freeze', 'A page was left half-turned; Folio put it back.');
+      gesture.current = null;
+      setTurn(null);
       return;
     }
     if (panel !== 'none' || noteFor || asking || busy.current || e.button !== 0) return;

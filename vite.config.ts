@@ -5,4 +5,10 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: process.env.GITHUB_PAGES ? '/folio-reader/' : './',
   plugins: [react()],
+  // Shown in the error log, so a report says which version it came from.
+  define: {
+    __BUILD__: JSON.stringify(
+      `${process.env.GITHUB_RUN_NUMBER ? `0.1.${process.env.GITHUB_RUN_NUMBER} ` : ''}${(process.env.GITHUB_SHA ?? 'local').slice(0, 7)} (${new Date().toISOString().slice(0, 10)})`,
+    ),
+  },
 });

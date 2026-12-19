@@ -13,3 +13,4 @@ public/pdfjs/
 /capacitor.config.js
 /vite.config.js
 /*.png
+src/**/*.js

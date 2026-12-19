@@ -13,7 +13,8 @@
   hyphens: auto;
   -webkit-hyphens: auto;
   overflow-wrap: break-word;
-  will-change: transform;
+  /* No will-change here: each copy of a chapter is as wide as the whole chapter laid side by side,
+     and giving every copy its own graphics layer used hundreds of MB of graphics memory on a tablet. */
 }
 .book-columns p { margin: 0; text-indent: 1.4em; }
 .book-columns :is(h1, h2, h3, h4, h5, h6) + p,

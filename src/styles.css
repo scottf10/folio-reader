@@ -476,3 +476,33 @@ button:disabled { cursor: default; opacity: .45; }
 .tts-cloud .ai-pick-title { margin-bottom: 8px; }
 .tts-use-gemini { margin-top: 8px; }
 .tts-cache { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 14px; color: var(--muted); font-size: .85rem; }
+
+/* ---------- Crash screen and diagnostics ---------- */
+.crash-screen {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+.crash-screen p { max-width: 420px; opacity: .75; }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.diag-log {
+  margin-top: 12px;
+  max-height: 360px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, .1);
+  font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.diag-entry + .diag-entry { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(127, 127, 127, .25); }
+.diag-entry .diag-kind { font-weight: 700; }
+.diag-entry.kind-crash .diag-kind, .diag-entry.kind-freeze .diag-kind, .diag-entry.kind-error .diag-kind { color: #c0392b; }
+.diag-entry .diag-before { opacity: .65; }

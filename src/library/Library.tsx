@@ -24,6 +24,7 @@ import { AppearanceSettings } from './AppearanceSettings';
 import { useShelfDrag } from './useShelfDrag';
 import { AiSettings } from '../ai/KeySetup';
 import { ReadAloudSettings } from '../tts/ReadAloudSettings';
+import { DiagnosticsSettings } from '../diag/DiagnosticsSettings';
 import { LanguageOffer, TranslationSettings, shouldOfferLanguages } from '../translate/LanguageScreens';
 
 type View =
@@ -314,6 +315,7 @@ export default function Library({ onOpen }: { onOpen: (id: string, at?: OpenAt) 
           <AiSettings />
           <ReadAloudSettings />
           <TranslationSettings />
+          <DiagnosticsSettings onToast={setToast} />
         </main>
       ) : view.kind === 'notes' ? (
         <main className="content">
